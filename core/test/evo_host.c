@@ -1,0 +1,164 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 the Revolver authors */
+/* Host test for the Revolver core. Build: see docs/CORE.md.  Commands: test | bench | wav OUT NOTE SECS | fuzz */
+#define _POSIX_C_SOURCE 199309L
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include "../evo_core.h"
+#include "../evo_tables.h"
+
+static int fails;
+#define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
+
+static void render(evo_t *e, int32_t *l, int32_t *r, int n) { evo_render(e, l, r, (uint32_t)n); }
+
+/* frequency of the left channel, from rising zero crossings, with sub-sample interpolation */
+static double measure(const int32_t *x, int n)
+{
+    double first = -1, last = -1; int cnt = 0;
+    for (int i = 1; i < n; i++)
+        if (x[i - 1] < 0 && x[i] >= 0) {
+            double pos = i - 1 + (double)(-x[i - 1]) / (double)(x[i] - x[i - 1]);
+            if (first < 0) first = pos;
+            last = pos; cnt++;
+        }
+    return cnt < 2 ? 0 : (cnt - 1) * (double)EVO_TBL_FS / (last - first);
+}
+
+static void wav(const char *fn, const int32_t *l, const int32_t *r, int n)
+{
+    FILE *f = fopen(fn, "wb"); if (!f) return;
+    uint32_t sz = (uint32_t)n * 4, v;
+    fwrite("RIFF", 1, 4, f); v = 36 + sz; fwrite(&v, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f);
+    v = 16; fwrite(&v, 4, 1, f); uint16_t s = 1; fwrite(&s, 2, 1, f); s = 2; fwrite(&s, 2, 1, f);
+    v = EVO_TBL_FS; fwrite(&v, 4, 1, f); v = EVO_TBL_FS * 4; fwrite(&v, 4, 1, f);
+    s = 4; fwrite(&s, 2, 1, f); s = 16; fwrite(&s, 2, 1, f); fwrite("data", 1, 4, f); fwrite(&sz, 4, 1, f);
+    for (int i = 0; i < n; i++) { int16_t a = (int16_t)l[i], b = (int16_t)r[i]; fwrite(&a, 2, 1, f); fwrite(&b, 2, 1, f); }
+    fclose(f);
+}
+
+#define N (EVO_TBL_FS)
+static int32_t L[N * 4], R[N * 4];
+
+static void test_pitch(void)
+{
+    static const int notes[] = { 24, 36, 48, 60, 72, 84, 96 };
+    for (unsigned k = 0; k < sizeof notes / sizeof *notes; k++) {
+        evo_t e; evo_init(&e);
+        evo_set(&e, EVO_FILT_FREQ, 164); evo_set(&e, EVO_FILT_ENV_AMT, 99); evo_set(&e, EVO_FILT_POLES, 0);
+        evo_note_on(&e, notes[k], 100);
+        render(&e, L, R, N / 4);                       /* settle */
+        render(&e, L, R, N);
+        double want = 440.0 * pow(2.0, (notes[k] - 69) / 12.0), got = measure(L, N);
+        double cents = 1200.0 * log2(got / want);
+        CHECK(fabs(cents) < 3.0, "osc1 pitch note %d: want %.2f got %.2f (%.2f cents)", notes[k], want, got, cents);
+        printf("pitch note %3d  %.2f Hz  error %+.3f cents\n", notes[k], want, cents);
+    }
+}
+
+static void test_digital_pitch(void)
+{
+    evo_t e; evo_init(&e);
+    evo_set(&e, EVO_OSC1_LEVEL, 0); evo_set(&e, EVO_OSC3_LEVEL, 100); evo_set(&e, EVO_OSC3_WAVE, 0);
+    evo_set(&e, EVO_FILT_FREQ, 164); evo_set(&e, EVO_FILT_POLES, 0);
+    evo_note_on(&e, 57, 100);
+    render(&e, L, R, N / 4); render(&e, L, R, N);
+    double got = measure(R + 0, N); (void)got;
+    double g = measure(L, N), want = 220.0;
+    CHECK(fabs(1200 * log2(g / want)) < 3.0, "osc3 sine pitch want 220 got %.2f", g);
+    printf("osc3 sine A3: %.2f Hz\n", g);
+}
+
+static void test_release(void)
+{
+    evo_t e; evo_init(&e);
+    evo_note_on(&e, 60, 100); render(&e, L, R, N / 2);
+    int32_t pk = 0; for (int i = 0; i < N / 2; i++) if (abs(L[i]) > pk) pk = abs(L[i]);
+    CHECK(pk > 3000, "no sound while key held (peak %d)", pk);
+    evo_note_off(&e, 60); render(&e, L, R, N * 2);
+    int32_t tail = 0; for (int i = N * 2 - 1024; i < N * 2; i++) if (abs(L[i]) > tail) tail = abs(L[i]);
+    CHECK(tail < 8, "tail after release not silent (%d)", tail);
+    printf("held peak %d, tail peak %d\n", pk, tail);
+}
+
+static void test_modes(void)
+{
+    evo_t e; evo_init(&e);
+    evo_note_on(&e, 60, 100); evo_note_on(&e, 64, 100);
+    CHECK(e.note == 60, "low priority: expected 60, got %d", e.note);
+    evo_set(&e, EVO_KEY_MODE, 4); evo_all_off(&e);
+    evo_note_on(&e, 60, 100); evo_note_on(&e, 64, 100);
+    CHECK(e.note == 64, "last priority: expected 64, got %d", e.note);
+    evo_note_off(&e, 64);
+    CHECK(e.note == 60 && e.gate, "last priority release: expected 60 gated, got %d gate %d", e.note, e.gate);
+    evo_note_off(&e, 60);
+    CHECK(!e.gate, "gate should be off");
+}
+
+static unsigned rnd(unsigned *s) { *s ^= *s << 13; *s ^= *s >> 17; *s ^= *s << 5; return *s; }
+
+static void fuzz(int cases)
+{
+    unsigned seed = 2463534242u; int32_t mx = 0;
+    for (int c = 0; c < cases; c++) {
+        evo_t e; evo_init(&e);
+        for (int i = 0; i < 128; i++) {
+            unsigned m = rnd(&seed) % 4;                     /* a quarter of values extreme */
+            int lo = 0, hi = 255; (void)lo; (void)hi;
+            evo_set(&e, i, m == 0 ? 0 : m == 1 ? 255 : (int)(rnd(&seed) % 256));
+        }
+        evo_note_on(&e, (int)(rnd(&seed) % 128), 1 + (int)(rnd(&seed) % 127));
+        for (int b = 0; b < 6; b++) {
+            if (rnd(&seed) % 3 == 0) evo_note_on(&e, (int)(rnd(&seed) % 128), 100);
+            if (rnd(&seed) % 4 == 0) evo_note_off(&e, (int)(rnd(&seed) % 128));
+            if (rnd(&seed) % 5 == 0) evo_bend(&e, (int)(rnd(&seed) % 16384));
+            render(&e, L, R, 512);
+            for (int i = 0; i < 512; i++) {
+                int32_t a = abs(L[i]), bb = abs(R[i]);
+                if (a > mx) mx = a;
+                if (bb > mx) mx = bb;
+            }
+        }
+    }
+    CHECK(mx <= 32767, "output exceeded 16 bits: %d", mx);
+    printf("fuzz: %d random patches, peak %d\n", cases, mx);
+}
+
+static void bench(void)
+{
+    evo_t e; evo_init(&e);
+    evo_set(&e, EVO_OSC1_LEVEL, 50); evo_set(&e, EVO_OSC2_LEVEL, 50); evo_set(&e, EVO_OSC3_LEVEL, 50);
+    evo_set(&e, EVO_OSC4_LEVEL, 50); evo_set(&e, EVO_FM_4_3, 30); evo_set(&e, EVO_RING_3_4, 30);
+    evo_note_on(&e, 48, 100);
+    struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a);
+    int reps = 200; for (int i = 0; i < reps; i++) render(&e, L, R, N);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    double s = (b.tv_sec - a.tv_sec) + (b.tv_nsec - a.tv_nsec) * 1e-9;
+    printf("bench: %.1fx real time on this computer (4 oscillators, 4-pole)\n", reps / s);
+}
+
+int main(int argc, char **argv)
+{
+    const char *cmd = argc > 1 ? argv[1] : "test";
+    if (!strcmp(cmd, "test")) { test_pitch(); test_digital_pitch(); test_release(); test_modes(); fuzz(300); }
+    else if (!strcmp(cmd, "fuzz")) fuzz(argc > 2 ? atoi(argv[2]) : 3000);
+    else if (!strcmp(cmd, "bench")) bench();
+    else if (!strcmp(cmd, "wav") && argc > 4) {
+        evo_t e; evo_init(&e);
+        evo_set(&e, EVO_OSC2_LEVEL, 60); evo_set(&e, EVO_OSC2_FINE, 55); evo_set(&e, EVO_OSC3_LEVEL, 40);
+        evo_set(&e, EVO_OSC3_WAVE, 3); evo_set(&e, EVO_FILT_FREQ, 70); evo_set(&e, EVO_RESONANCE, 40);
+        evo_set(&e, EVO_FILT_SPLIT, 20); evo_set(&e, EVO_FILT_DEC, 70); evo_set(&e, EVO_FILT_SUS, 20);
+        int secs = atoi(argv[4]); int total = secs * N; int hold = total * 2 / 3;
+        evo_note_on(&e, atoi(argv[3]), 110);
+        for (int o = 0; o < total; o += 512) {
+            if (o >= hold && e.gate) evo_note_off(&e, atoi(argv[3]));
+            evo_render(&e, L + o, R + o, 512);
+        }
+        wav(argv[2], L, R, total);
+    }
+    printf(fails ? "%d FAILED\n" : "all checks passed\n", fails);
+    return fails != 0;
+}

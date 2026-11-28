@@ -1,0 +1,53 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 the Revolver authors */
+/* Revolver core: a hardware-independent, Evolver-style monophonic synth voice in C99 integer maths.
+ * No floating point, no allocation, no hardware headers: it builds with any C compiler, so it is tested on a
+ * computer and then linked into the FM-1 firmware.
+ *
+ * Audio is rendered in blocks of EVO_BLK samples (control rate = sample rate / EVO_BLK).
+ * Output is signed 16-bit-scale in int32 (soft-clipped to +-32767). Sample rate: EVO_TBL_FS (44100).
+ *
+ * Status: v0. Implemented: four oscillators, FM/ring both ways, hard sync, noise, two filters with split,
+ * three envelopes' worth of structure (filter and VCA), glide, key modes, pan, volume.
+ * NOT yet: LFOs, Env3, mod matrix, sequencer, feedback, HPF, distortion, hack, delays, slop, external input. */
+#pragma once
+#include <stdint.h>
+#include "evo_params.h"
+
+#define EVO_BLK 32
+
+typedef struct {
+    uint8_t p[EVO_NPARAMS];
+    uint8_t seq[4][16];          /* 0..100 values, 101 = reset, 102 = off (sequencer not yet used) */
+} evo_patch_t;
+
+typedef struct { int32_t lvl; uint8_t st; } evo_env_t;
+typedef struct { int64_t s1, s2; } evo_svf_t;
+
+typedef struct {
+    evo_patch_t patch;
+    /* oscillators */
+    uint32_t ph[4];
+    int32_t  last3, last4;       /* previous-sample outputs for cross modulation */
+    int32_t  cur[4];             /* glided pitch of each oscillator, 1/256 semitone */
+    int32_t  bend;               /* 1/256 semitone */
+    /* filters, left and right, two stages each */
+    evo_svf_t f[2][2];
+    /* envelopes */
+    evo_env_t ef, ea;
+    /* keys */
+    uint8_t  held[16], held_vel[16], nheld;
+    uint8_t  note, vel;          /* sounding note and velocity */
+    uint8_t  gate, legato;
+    uint32_t rng;
+} evo_t;
+
+void evo_patch_init(evo_patch_t *p);
+void evo_init(evo_t *e);
+void evo_set(evo_t *e, int idx, int value);          /* clamps to the parameter's range */
+void evo_note_on(evo_t *e, int note, int vel);
+void evo_note_off(evo_t *e, int note);
+void evo_all_off(evo_t *e);
+void evo_bend(evo_t *e, int v14);                     /* 0..16383, 8192 = centre */
+/* n must be a multiple of EVO_BLK */
+void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n);

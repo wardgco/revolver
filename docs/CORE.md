@@ -1,0 +1,47 @@
+# Revolver core
+
+A hardware-independent Evolver-style voice in C99 integer maths (`core/`). It has no hardware code, so it is
+built and tested on a computer, then linked into the FM-1 app. **Nothing here has run on the FM-1.**
+
+## Status (v0)
+
+| Part | State |
+| --- | --- |
+| 128 program parameters, numbered and ranged as in the manual | done (`core/evo_params.h`) |
+| Oscillators 1, 2 (saw, triangle, saw/tri, pulse width 0-99; polyBLEP) | done |
+| Oscillators 3, 4 (128-wave bank of our own, interpolated) | done |
+| FM and ring mod 4>3 and 3>4, hard sync 2>1, noise | done |
+| 2 or 4-pole low-pass per channel, split, key, envelope, velocity | done |
+| Filter and VCA envelopes (exp/lin), glide, key modes 0-5, bend, pan, volume | done |
+| LFOs 1-4, Env3, modulation matrix and sources, sequencer 4x16, clock | **not yet** |
+| Feedback, grunge, HPF, distortion, output/input hack, 3 delays, slop, external input | **not yet** |
+| Wave user slots, program storage/SysEx | **not yet** |
+
+## Assumptions (the manual does not give these; tune by ear)
+
+- Osc frequency value p sounds MIDI note p when you play note 60.
+- Filter value is in semitones, 164 = 16.7 kHz; envelope 99 sweeps the whole range; key amount 72 = 1 step per note.
+- Envelope times (1 ms to 14 s) and glide times are our own curves (`tools/gen_evo_tables.py`).
+- Key modes 0/1 low, 2/3 high, 4/5 last note; odd values retrigger. Pan 0 stereo, 3 mono, 6 reversed.
+- The 128 waves are our own families (sine/saw/square/pulse, harmonic pairs, tilts, formants, folds, phase distortion),
+  not the Evolver's. Waves 96-127 are user slots (copies of 0-31 for now).
+- The filter is a clean trapezoidal SVF, not a model of the Evolver's analog filter. Cross-modulated digital oscillators
+  are not band-limited and will alias at high pitch.
+
+## Known limits of v0
+
+The filter uses 64-bit maths and the analog oscillators divide at each edge: fine on a computer (about 470x real time
+here), **unmeasured on the FM-1's chip** and to be optimised once measured.
+
+## Build and test on a computer
+
+```
+python3 tools/gen_evo_tables.py core/evo_tables.h        # only if you change the tables
+cc -O2 -std=c99 -Wall -Wextra -o build/evo_host core/test/evo_host.c core/evo_core.c -lm
+build/evo_host test      # pitch within 3 cents (7 notes), release silence, key priority, 300-patch fuzz
+build/evo_host fuzz 3000 # add -fsanitize=address,undefined to the cc line to check for overflow
+build/evo_host bench
+build/evo_host wav out.wav 48 4
+```
+
+Results: pitch error under 0.6 cent; 3000 random patches under ASan/UBSan with no errors, output always within 16 bits.
