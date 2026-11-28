@@ -218,7 +218,7 @@ static int32_t outl[HALF_FRAMES], outr[HALF_FRAMES];
 static evo_t synth;
 
 /* main loop -> audio ISR, one writer and one reader */
-enum { EV_NOTE_ON, EV_NOTE_OFF, EV_SET, EV_RESET };
+enum { EV_NOTE_ON, EV_NOTE_OFF, EV_SET, EV_RESET, EV_SEQSET, EV_SEQRUN };
 static struct { uint8_t t, a, b; } evq[32];
 static volatile uint8_t evq_w, evq_r;
 static void ev_push(uint8_t t, uint8_t a, uint8_t b)
@@ -245,7 +245,9 @@ void fm1_alnk0_irq(void)
             case EV_NOTE_ON:  evo_note_on(&synth, evq[evq_r].a, evq[evq_r].b); break;
             case EV_NOTE_OFF: evo_note_off(&synth, evq[evq_r].a); break;
             case EV_SET:      evo_set(&synth, evq[evq_r].a, evq[evq_r].b); break;
-            default:          evo_all_off(&synth); evo_patch_init(&synth.patch); break;
+            case EV_SEQSET:   evo_seq_set(&synth, evq[evq_r].a >> 4, evq[evq_r].a & 15, evq[evq_r].b); break;
+            case EV_SEQRUN:   if (evq[evq_r].a) evo_seq_start(&synth); else evo_seq_stop(&synth); break;
+            default:          evo_seq_stop(&synth); evo_all_off(&synth); evo_patch_init(&synth.patch); break;
             }
             evq_r = (uint8_t)((evq_r + 1u) & 31u);
         }
@@ -306,6 +308,8 @@ static void app_main(void)
     uint32_t i, shown_keys = 0, last_buttons = 0, bar_a = ~0u, bar_b = ~0u;
     uint32_t idx = 0, last_idx = ~0u, last_val = ~0u, octave = 0;
     int32_t val_shadow[EVO_NPARAMS];
+    uint8_t seqv[4][16];
+    uint32_t seq_edit = 0, lane = 0, step = 0, seq_running = 0, last_seq_edit = ~0u;
     {
         uint32_t f = irq_save();
         flash_ok = FL_FAR(fl_jedec_ram)() == 0x856014u;
@@ -316,6 +320,19 @@ static void app_main(void)
     evo_init(&synth);
     for (i = 0; i < EVO_NPARAMS; i++)
         val_shadow[i] = synth.patch.p[i];
+    for (i = 0; i < 4u * 16u; i++)
+        seqv[i >> 4][i & 15] = 102;
+    {   /* a demo pattern in sequence 1 (pitch, in semitones): 8 steps, then rst */
+        static const uint8_t demo[9] = { 0, 0, 7, 0, 12, 0, 7, 3, 101 };
+        for (i = 0; i < 9u; i++) {
+            seqv[0][i] = demo[i];
+            ev_push(EV_SEQSET, (uint8_t)i, demo[i]);
+        }
+        ev_push(EV_SET, EVO_SEQ1_DEST, 1);
+        ev_push(EV_SET, EVO_CLK_DIV, 6);
+        val_shadow[EVO_SEQ1_DEST] = 1;
+        val_shadow[EVO_CLK_DIV] = 6;
+    }
     lcd_init();
     lcd_rect(0, 0, 240, 240, BLK);
     for (i = 0; i < 27; i++)
@@ -355,21 +372,31 @@ static void app_main(void)
         /* encoders: 0 picks the parameter, 1 changes it by 1, 2 by 10 */
         s = fm1_enc_take(0);
         if (s) {
-            int32_t n = (int32_t)idx + s;
-            idx = (uint32_t)(n < 0 ? 0 : n > 127 ? 127 : n);
+            int32_t n;
+            if (seq_edit) { n = (int32_t)step + s; step = (uint32_t)(n < 0 ? 0 : n > 15 ? 15 : n); }
+            else          { n = (int32_t)idx + s;  idx = (uint32_t)(n < 0 ? 0 : n > 127 ? 127 : n); }
         }
         s = fm1_enc_take(1) + 10 * fm1_enc_take(2);
-        if (s) {
+        if (s && seq_edit) {
+            int32_t n = (int32_t)seqv[lane][step] + s;
+            n = n < 0 ? 0 : n > 102 ? 102 : n;
+            seqv[lane][step] = (uint8_t)n;
+            ev_push(EV_SEQSET, (uint8_t)(lane * 16u + step), (uint8_t)n);
+        } else if (s) {
             int32_t n = val_shadow[idx] + s, mx = PMAXV[idx];
             n = n < 0 ? 0 : n > mx ? mx : n;
             val_shadow[idx] = n;
             ev_push(EV_SET, (uint8_t)idx, (uint8_t)n);
         }
-        /* buttons: 0 octave down, 1 octave up, 2 reset the patch */
+        /* buttons: 0 octave down, 1 octave up, 2 reset the patch, 3 start/stop the sequencer,
+         * 4 parameter / sequence editing, 5 next sequence (4 lanes) */
         d = fm1_in.buttons & ~last_buttons;
         last_buttons = fm1_in.buttons;
         if ((d & 1u) && octave > 0u) octave--;
         if ((d & 2u) && octave < 3u) octave++;
+        if (d & 8u) { seq_running ^= 1u; ev_push(EV_SEQRUN, (uint8_t)seq_running, 0); }
+        if (d & 16u) seq_edit ^= 1u;
+        if (d & 32u) lane = (lane + 1u) & 3u;
         if (d & 4u) {
             ev_push(EV_RESET, 0, 0);
             {
@@ -391,15 +418,22 @@ static void app_main(void)
                 }
             shown_keys = fm1_in.notes;
         }
-        if (idx != last_idx || (uint32_t)val_shadow[idx] != last_val) {
-            if (idx != last_idx)
-                draw_num(10, 10, idx, YEL);
-            draw_num(130, 10, (uint32_t)val_shadow[idx], WHT);
-            last_idx = idx;
-            last_val = (uint32_t)val_shadow[idx];
+        {
+            uint32_t a_num = seq_edit ? lane * 16u + step : idx;
+            uint32_t b_num = seq_edit ? seqv[lane][step] : (uint32_t)val_shadow[idx];
+            if (seq_edit != last_seq_edit) {            /* the two modes use different colours: green = sequencer */
+                last_seq_edit = seq_edit; last_idx = last_val = ~0u; bar_a = bar_b = ~0u;
+            }
+            if (a_num != last_idx || b_num != last_val) {
+                draw_num(10, 10, a_num, seq_edit ? GRN : YEL);
+                draw_num(130, 10, b_num, WHT);
+                last_idx = a_num;
+                last_val = b_num;
+            }
+            show_bar(60, b_num, seq_edit ? 102u : PMAXV[idx], seq_edit ? GRN : WHT, &bar_a);
+            show_bar(80, a_num, seq_edit ? 63u : 127u, seq_edit ? GRN : YEL, &bar_b);
+            lcd_rect(4, 130, 10, 8, seq_running ? RED : DIM);
         }
-        show_bar(60, (uint32_t)val_shadow[idx], PMAXV[idx], WHT, &bar_a);
-        show_bar(80, idx, 127, YEL, &bar_b);
         for (i = 0; i < 4; i++)
             lcd_rect(4u + i * 20u, 110, 16, 8, i == octave ? GRN : DIM);
         for (i = 0; i < 14; i++)

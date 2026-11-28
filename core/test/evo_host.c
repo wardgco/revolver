@@ -166,6 +166,36 @@ static void test_mod(void)
     }
 }
 
+static void test_seq(void)
+{
+    evo_t e; evo_init(&e);
+    evo_set(&e, EVO_FILT_FREQ, 164); evo_set(&e, EVO_FILT_POLES, 0);
+    evo_set(&e, EVO_TEMPO, 120); evo_set(&e, EVO_CLK_DIV, 6);          /* 16th notes: 8 steps a second */
+    evo_set(&e, EVO_SEQ1_DEST, 1);                                      /* osc 1 pitch, semitones */
+    evo_set(&e, EVO_VCA_REL, 0);
+    static const int v[5] = { 0, 12, 0, 7, 101 };
+    for (int i = 0; i < 5; i++) evo_seq_set(&e, 0, i, v[i]);
+    evo_note_on(&e, 48, 100); evo_note_off(&e, 48);                     /* sets the base note, then silent */
+    render(&e, L, R, 4096);
+    evo_seq_start(&e);
+    int total = N;
+    render(&e, L, R, total);
+    double step = 44100.0 / 8.0;
+    for (int k = 0; k < 8; k++) {
+        int a = (int)(k * step) + 400, b = a + 1900;
+        double got = measure(L + a, b - a), want = 130.81 * pow(2.0, v[k % 4] / 12.0);
+        double cents = got > 0 ? 1200 * log2(got / want) : 999;
+        printf("seq step %d: %.1f Hz (want %.1f, %+.1f cents)\n", k, got, want, cents);
+        CHECK(fabs(cents) < 30.0, "seq step %d pitch %.1f want %.1f", k, got, want);
+    }
+    /* the gate closes halfway: the second half of a step is quiet once the release (0) is done */
+    int q0 = (int)(1 * step + step * 0.75), q1 = (int)(1 * step + step * 0.95);
+    double quiet = rms_win(L + q0, q1 - q0), loud = rms_win(L + (int)(1 * step + 800), 1500);
+    CHECK(quiet < loud * 0.2, "gate did not close: quiet %.0f loud %.0f", quiet, loud);
+    printf("seq gate: loud %.0f, end of step %.0f\n", loud, quiet);
+    evo_seq_stop(&e);
+}
+
 static unsigned rnd(unsigned *s) { *s ^= *s << 13; *s ^= *s >> 17; *s ^= *s << 5; return *s; }
 
 static void fuzz(int cases)
@@ -178,6 +208,9 @@ static void fuzz(int cases)
             int lo = 0, hi = 255; (void)lo; (void)hi;
             evo_set(&e, i, m == 0 ? 0 : m == 1 ? 255 : (int)(rnd(&seed) % 256));
         }
+        for (int l = 0; l < 4; l++)
+            for (int st = 0; st < 16; st++) evo_seq_set(&e, l, st, (int)(rnd(&seed) % 120));
+        if (rnd(&seed) % 2) evo_seq_start(&e);
         evo_note_on(&e, (int)(rnd(&seed) % 128), 1 + (int)(rnd(&seed) % 127));
         for (int b = 0; b < 6; b++) {
             if (rnd(&seed) % 3 == 0) evo_note_on(&e, (int)(rnd(&seed) % 128), 100);
@@ -211,7 +244,7 @@ static void bench(void)
 int main(int argc, char **argv)
 {
     const char *cmd = argc > 1 ? argv[1] : "test";
-    if (!strcmp(cmd, "test")) { test_pitch(); test_digital_pitch(); test_release(); test_modes(); test_mod(); fuzz(300); }
+    if (!strcmp(cmd, "test")) { test_pitch(); test_digital_pitch(); test_release(); test_modes(); test_mod(); test_seq(); fuzz(300); }
     else if (!strcmp(cmd, "fuzz")) fuzz(argc > 2 ? atoi(argv[2]) : 3000);
     else if (!strcmp(cmd, "bench")) bench();
     else if (!strcmp(cmd, "wav") && argc > 4) {

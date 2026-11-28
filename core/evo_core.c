@@ -67,6 +67,8 @@ void evo_init(evo_t *e)
     evo_patch_init(&e->patch);
     e->bend = 0;
     e->rng = 0x1234567u;
+    e->note = 60;
+    e->vel = 100;
     for (int i = 0; i < 4; i++) e->cur[i] = 60 * 256;
 }
 
@@ -238,7 +240,9 @@ static void settle(evo_t *e, int newkey)
 
 void evo_note_on(evo_t *e, int note, int vel)
 {
-    if (e->patch.p[EVO_KEY_XPOSE] == 0) return;
+    if (e->patch.p[EVO_KEY_XPOSE] == 0 || e->patch.p[EVO_TRIGGER_SEL] == 1) return;
+    if (e->patch.p[EVO_TRIGGER_SEL] == 3 || e->patch.p[EVO_TRIGGER_SEL] == 5)
+        if (e->seq_run) evo_seq_start(e);
     note = clampi(note + (int)e->patch.p[EVO_KEY_XPOSE] - 37, 0, 127);
     for (int i = 0; i < e->nheld; i++)                     /* re-press: move to the top */
         if (e->held[i] == note) {
@@ -270,6 +274,67 @@ void evo_note_off(evo_t *e, int note)
             settle(e, 0);
             return;
         }
+}
+
+/* ---- sequencer ---- */
+static int seq_len(const evo_t *e, int lane)
+{
+    for (int i = 0; i < 16; i++)
+        if (e->patch.seq[lane][i] == 101) return i ? i : 1;
+    return 16;
+}
+void evo_seq_set(evo_t *e, int lane, int step, int v)
+{
+    if (lane < 0 || lane > 3 || step < 0 || step > 15) return;
+    e->patch.seq[lane][step] = (uint8_t)clampi(v, 0, 102);
+}
+void evo_seq_start(evo_t *e)
+{
+    for (int i = 0; i < 4; i++) e->seq_pos[i] = 0;
+    e->seq_ph = 0;
+    e->seq_first = 1;
+    e->seq_run = 1;
+}
+void evo_seq_stop(evo_t *e)
+{
+    e->seq_run = 0;
+    if (e->seq_on_gate && !e->gate) { env_gate(&e->ef, 0); env_gate(&e->ea, 0); env_gate(&e->e3, 0); }
+    e->seq_on_gate = 0;
+}
+int evo_seq_pos(const evo_t *e, int lane) { return lane >= 0 && lane < 4 ? e->seq_pos[lane] : 0; }
+
+/* Clock divide 0..12 -> steps per beat times 6 (half note = 3) */
+static const uint8_t CLK6[13] = { 3, 6, 12, 12, 12, 18, 24, 24, 24, 36, 48, 72, 144 };
+
+/* one control block of the sequencer: advance the clock, trigger, close the gate halfway through a step */
+static void seq_tick(evo_t *e)
+{
+    const uint8_t *p = e->patch.p;
+    int mode = p[EVO_TRIGGER_SEL];
+    if (!e->seq_run || mode == 2) return;
+    uint32_t inc = (uint32_t)p[EVO_TEMPO] * CLK6[p[EVO_CLK_DIV]] * 8658u;
+    uint32_t old = e->seq_ph;
+    int start = 0;
+    if (e->seq_first) { e->seq_first = 0; start = 1; }
+    else {
+        e->seq_ph += inc;
+        if (e->seq_ph < old) {
+            start = 1;
+            for (int l = 0; l < 4; l++)
+                if (++e->seq_pos[l] >= seq_len(e, l)) e->seq_pos[l] = 0;
+        }
+    }
+    if (start) {
+        int any = 0;
+        for (int l = 0; l < 4; l++) any |= e->patch.seq[l][e->seq_pos[l]] != 102;
+        if (any && ((mode != 4 && mode != 5) || e->nheld)) {
+            if (!e->nheld) { retrigger(e); e->seq_on_gate = 1; }
+            else retrigger(e);
+        }
+    } else if (e->seq_on_gate && e->seq_ph >= 0x80000000u && !e->nheld) {
+        env_gate(&e->ef, 0); env_gate(&e->ea, 0); env_gate(&e->e3, 0);
+        e->seq_on_gate = 0;
+    }
 }
 
 void evo_ctl(evo_t *e, int which, int v)
@@ -405,7 +470,21 @@ void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
             lfov[i] = lfo_value(p0[ls[i]], e->lfo_ph[i], e->lfo_sh[i]);
         }
         src[0] = 0;
-        for (int i = 1; i < 5; i++) src[i] = 0;                            /* sequencer: not yet */
+        seq_tick(e);
+        for (int i = 1; i < 5; i++) {                                      /* sequencer lanes, 0..100 as 0..1 */
+            int v = e->patch.seq[i - 1][e->seq_pos[i - 1]];
+            src[i] = (e->seq_run && v <= 100) ? v * 327 : 0;
+        }
+        if (e->seq_run)
+            for (int l = 0; l < 4; l++) {                                  /* lane destinations: semitones for pitch and filter */
+                int v = e->patch.seq[l][e->seq_pos[l]], d = p0[EVO_SEQ1_DEST + l];
+                if (v > 100 || !d) continue;
+                if (d >= 1 && d <= 5) for (int i = 0; i < 4; i++) { if (d == 5 || d == i + 1) a.pm[i] += v * 256; }
+                else if (d == 20) a.cutx += v * 8;
+                else if (d == 64) a.cutl += v * 8;
+                else if (d == 65) a.cutr += v * 8;
+                else mod_apply(&a, d, v);
+            }
         for (int i = 0; i < 4; i++) src[5 + i] = lfov[i];
         src[9] = e->ef.lvl >> 9; src[10] = e->ea.lvl >> 9; src[11] = e->e3.lvl >> 9;
         src[12] = 0; src[13] = 0;                                          /* external input: not yet */
