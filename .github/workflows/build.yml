@@ -1,0 +1,36 @@
+name: build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  core-tests:            # the portable core on a normal compiler: expected to work
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test the core (with sanitizers)
+        run: |
+          mkdir -p build
+          cc -O1 -g -std=c99 -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
+             -o build/evo_host core/test/evo_host.c core/evo_core.c -lm
+          build/evo_host test
+          build/evo_host fuzz 3000
+
+  fm1-hwtest:            # the FM-1 hardware test with JieLi's toolchain: UNTESTED, may fail at the download step
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Get the JieLi toolchain
+        run: tools/get_toolchain.sh "$HOME/.jieli"
+      - name: Build hwtest
+        run: |
+          export JIELI_TOOLCHAIN="$HOME/.jieli/toolchain"
+          sh firmware/bsp/examples/hwtest/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hwtest
+          path: firmware/bsp/examples/hwtest/build/*.bin
