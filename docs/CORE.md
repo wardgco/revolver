@@ -13,7 +13,8 @@ built and tested on a computer, then linked into the FM-1 app. **Nothing here ha
 | FM and ring mod 4>3 and 3>4, hard sync 2>1, noise | done |
 | 2 or 4-pole low-pass per channel, split, key, envelope, velocity | done |
 | Filter and VCA envelopes (exp/lin), glide, key modes 0-5, bend, pan, volume | done |
-| LFOs 1-4, Env3, modulation matrix and sources, sequencer 4x16, clock | **not yet** |
+| LFOs 1-4 (5 shapes, key sync, tempo sync), Env3 with delay, 4 mod slots, velocity/wheel/pressure/breath/foot routings | done (v0.2, host-tested) |
+| Sequencer 4x16, clock, trigger modes | **not yet** (sources 1-4 read 0) |
 | Feedback, grunge, HPF, distortion, output/input hack, 3 delays, slop, external input | **not yet** |
 | Wave user slots, program storage/SysEx | **not yet** |
 
@@ -27,6 +28,12 @@ built and tested on a computer, then linked into the FM-1 app. **Nothing here ha
   not the Evolver's. Waves 96-127 are user slots (copies of 0-31 for now).
 - The filter is a clean trapezoidal SVF, not a model of the Evolver's analog filter. Cross-modulated digital oscillators
   are not band-limited and will alias at high pitch.
+
+- Modulation scale: a source at full size with amount 99 moves oscillator pitch by 60 semitones, the filter by its whole
+  164-step range, a level or amount by 99. LFO rate is 0.03 Hz * 2^(p/11.5) (to 245 Hz); the tempo-synced values
+  151-160 are 32, 16, 8, 4, 2, 1, 1/2, 1/4, 1/8, 1/16 beats per cycle. LFO and Env3 run at the control rate, so the
+  fastest LFO rates are coarse. Modulation of LFO rate/amount lags one block.
+- Tables of destinations and sources: `docs/EVOLVER_TABLES.md`.
 
 ## Known limits of v0
 

@@ -39,6 +39,16 @@ typedef struct {
     uint8_t  held[16], held_vel[16], nheld;
     uint8_t  note, vel;          /* sounding note and velocity */
     uint8_t  gate, legato;
+    /* modulation */
+    evo_env_t e3;
+    uint16_t e3_wait;            /* control blocks until envelope 3 starts (its delay) */
+    uint32_t lfo_ph[4];
+    int32_t  lfo_sh[4];          /* sample-and-hold value of the random shape */
+    int32_t  lfo_fm[4], lfo_am[4];   /* modulation of each LFO's rate and amount, from the previous block */
+    uint32_t lfo_sync_inc[4];
+    uint8_t  lfo_sync_key[4];
+    uint8_t  ctl[4];             /* mod wheel, pressure, breath, foot: 0..127 */
+    int32_t  bendraw;            /* pitch bend as a source, Q15 */
     uint32_t rng;
 } evo_t;
 
@@ -48,6 +58,7 @@ void evo_set(evo_t *e, int idx, int value);          /* clamps to the parameter'
 void evo_note_on(evo_t *e, int note, int vel);
 void evo_note_off(evo_t *e, int note);
 void evo_all_off(evo_t *e);
-void evo_bend(evo_t *e, int v14);                     /* 0..16383, 8192 = centre */
+void evo_bend(evo_t *e, int v14);
+void evo_ctl(evo_t *e, int which, int v);              /* 0 mod wheel, 1 pressure, 2 breath, 3 foot; 0..127 */                     /* 0..16383, 8192 = centre */
 /* n must be a multiple of EVO_BLK */
 void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n);

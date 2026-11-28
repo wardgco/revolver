@@ -201,13 +201,30 @@ static int pick(const evo_t *e)                           /* index into held[] o
     return best;
 }
 
-static void retrigger(evo_t *e) { env_gate(&e->ef, 1); env_gate(&e->ea, 1); }
+static const uint8_t LFO_AMT[4] = { EVO_LFO1_AMT, EVO_LFO2_AMT, EVO_LFO3_AMT, EVO_LFO4_AMT };
+
+static void retrigger(evo_t *e)
+{
+    int d = e->patch.p[EVO_ENV3_DELAY];
+    env_gate(&e->ef, 1);
+    env_gate(&e->ea, 1);
+    if (d) {
+        e->e3_wait = EVO_ENV_BLK[d * 110 / 100];
+        e->e3.st = ST_IDLE;
+        e->e3.lvl = 0;
+    } else {
+        e->e3_wait = 0;
+        env_gate(&e->e3, 1);
+    }
+}
 
 static void settle(evo_t *e, int newkey)
 {
     if (e->nheld == 0) {
         e->gate = 0;
         env_gate(&e->ef, 0); env_gate(&e->ea, 0);
+        e->e3_wait = 0;
+        env_gate(&e->e3, 0);
         return;
     }
     int i = pick(e);
@@ -234,6 +251,8 @@ void evo_note_on(evo_t *e, int note, int vel)
         evo_move(e->held, e->held + 1, (int)(15)); evo_move(e->held_vel, e->held_vel + 1, (int)(15));
         e->nheld--;
     }
+    for (int i = 0; i < 4; i++)
+        if (e->patch.p[LFO_AMT[i]] > 100) e->lfo_ph[i] = 0;      /* amounts over 100: key sync */
     e->held[e->nheld] = (uint8_t)note;
     e->held_vel[e->nheld] = (uint8_t)clampi(vel, 1, 127);
     e->nheld++;
@@ -253,10 +272,16 @@ void evo_note_off(evo_t *e, int note)
         }
 }
 
+void evo_ctl(evo_t *e, int which, int v)
+{
+    if (which >= 0 && which < 4) e->ctl[which] = (uint8_t)clampi(v, 0, 127);
+}
+
 void evo_all_off(evo_t *e) { e->nheld = 0; settle(e, 0); }
 void evo_bend(evo_t *e, int v14)
 {
     e->bend = (clampi(v14, 0, 16383) - 8192) * (int)e->patch.p[EVO_BEND_RANGE] * 256 / 8192;
+    e->bendraw = (clampi(v14, 0, 16383) - 8192) * 4;
 }
 
 /* ------------------------------------------------------------------ render */
@@ -272,23 +297,164 @@ static int32_t glide_step(const evo_t *e, int osc, int32_t *cur, int32_t target)
     return *cur;
 }
 
+/* ---- modulation: sources, destinations ---- */
+typedef struct {
+    int32_t q[EVO_NPARAMS];                      /* the patch plus what modulation adds, before clamping */
+    int32_t pm[4];                               /* oscillator pitch, 1/256 semitone */
+    int32_t cutx, cutl, cutr, resl, resr;        /* filter cutoff (1/8 step) and resonance, all / left / right */
+    int32_t lfm[4], lam[4];                      /* LFO rate and amount, for the next block */
+} modacc_t;
+
+static void mod_apply(modacc_t *a, int d, int32_t m)
+{
+    static const uint8_t lvl[4] = { EVO_OSC1_LEVEL, EVO_OSC2_LEVEL, EVO_OSC3_LEVEL, EVO_OSC4_LEVEL };
+    static const uint8_t atk[3] = { EVO_FILT_ATK, EVO_VCA_ATK, EVO_ENV3_ATK };
+    int32_t *q = a->q;
+    if (!m) return;
+    switch (d) {
+    case 1: case 2: case 3: case 4: a->pm[d - 1] += m * 155; break;           /* 99 = 60 semitones */
+    case 5: for (int i = 0; i < 4; i++) a->pm[i] += m * 155; break;
+    case 6: case 7: case 8: case 9: q[lvl[d - 6]] += m; break;
+    case 10: for (int i = 0; i < 4; i++) q[lvl[i]] += m; break;
+    case 11: q[EVO_NOISE_VOL] += m; break;
+    case 13: if (q[EVO_OSC1_SHAPE] >= 3) q[EVO_OSC1_SHAPE] += m; break;
+    case 14: if (q[EVO_OSC2_SHAPE] >= 3) q[EVO_OSC2_SHAPE] += m; break;
+    case 15:
+        if (q[EVO_OSC1_SHAPE] >= 3) q[EVO_OSC1_SHAPE] += m;
+        if (q[EVO_OSC2_SHAPE] >= 3) q[EVO_OSC2_SHAPE] += m;
+        break;
+    case 16: q[EVO_FM_4_3] += m; break;
+    case 17: q[EVO_FM_3_4] += m; break;
+    case 18: q[EVO_RING_4_3] += m; break;
+    case 19: q[EVO_RING_3_4] += m; break;
+    case 20: a->cutx += m * 1325 / 100; break;                                   /* 99 = the whole 164 steps */
+    case 21: q[EVO_FILT_SPLIT] += m; break;
+    case 22: a->resl += m; a->resr += m; break;
+    case 24: q[EVO_VCA_LEVEL] += m; break;
+    case 38: case 39: case 40: case 41: a->lfm[d - 38] += m * 150 / 99; break;
+    case 42: for (int i = 0; i < 4; i++) a->lfm[i] += m * 150 / 99; break;
+    case 43: case 44: case 45: case 46: a->lam[d - 43] += m; break;
+    case 47: for (int i = 0; i < 4; i++) a->lam[i] += m; break;
+    case 48: q[EVO_FILT_ENV_AMT] += m; break;
+    case 49: q[EVO_VCA_ENV_AMT] += m; break;
+    case 50: q[EVO_ENV3_AMT] += m; break;
+    case 51: q[EVO_FILT_ENV_AMT] += m; q[EVO_VCA_ENV_AMT] += m; q[EVO_ENV3_AMT] += m; break;
+    case 52: case 53: case 54: q[atk[d - 52]] += m * 110 / 99; break;
+    case 55: for (int i = 0; i < 3; i++) q[atk[i]] += m * 110 / 99; break;
+    case 56: case 57: case 58: q[atk[d - 56] + 1] += m * 110 / 99; break;          /* decay follows attack */
+    case 59: for (int i = 0; i < 3; i++) q[atk[i] + 1] += m * 110 / 99; break;
+    case 60: case 61: case 62: q[atk[d - 60] + 3] += m * 110 / 99; break;          /* release is three on */
+    case 63: for (int i = 0; i < 3; i++) q[atk[i] + 3] += m * 110 / 99; break;
+    case 64: a->cutl += m * 1325 / 100; break;
+    case 65: a->cutr += m * 1325 / 100; break;
+    case 66: a->resl += m; break;
+    case 67: a->resr += m; break;
+    case 68: q[EVO_DISTORTION] += m; break;
+    default: break;                                                              /* not implemented yet */
+    }
+}
+
+static int32_t lfo_value(int shape, uint32_t ph, int32_t sh)
+{
+    uint32_t x;
+    switch (shape) {
+    case 0: x = ((ph >> 16) + 16384u) & 0xFFFFu; return (int32_t)((x & 0x8000u ? 0xFFFFu - x : x)) * 2 - 32768;
+    case 1: return 32767 - (int32_t)(ph >> 16);
+    case 2: return (int32_t)(ph >> 16) - 32768;
+    case 3: return ph < 0x80000000u ? 32767 : -32768;
+    default: return sh;
+    }
+}
+
 void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
 {
-    const uint8_t *p = e->patch.p;
     static const uint8_t fq[4] = { EVO_OSC1_FREQ, EVO_OSC2_FREQ, EVO_OSC3_FREQ, EVO_OSC4_FREQ };
     static const uint8_t fi[4] = { EVO_OSC1_FINE, EVO_OSC2_FINE, EVO_OSC3_FINE, EVO_OSC4_FINE };
+    static const uint8_t lf[4] = { EVO_LFO1_FREQ, EVO_LFO2_FREQ, EVO_LFO3_FREQ, EVO_LFO4_FREQ };
+    static const uint8_t ls[4] = { EVO_LFO1_SHAPE, EVO_LFO2_SHAPE, EVO_LFO3_SHAPE, EVO_LFO4_SHAPE };
+    static const uint8_t ld[4] = { EVO_LFO1_DEST, EVO_LFO2_DEST, EVO_LFO3_DEST, EVO_LFO4_DEST };
+    static const uint8_t slot[4][3] = { { EVO_MOD1_SRC, EVO_MOD1_AMT, EVO_MOD1_DEST }, { EVO_MOD2_SRC, EVO_MOD2_AMT, EVO_MOD2_DEST },
+                                        { EVO_MOD3_SRC, EVO_MOD3_AMT, EVO_MOD3_DEST }, { EVO_MOD4_SRC, EVO_MOD4_AMT, EVO_MOD4_DEST } };
+    static const uint8_t perf[5][3] = { { EVO_VEL_AMT, EVO_VEL_DEST, 19 }, { EVO_WHEEL_AMT, EVO_WHEEL_DEST, 15 },
+                                        { EVO_PRESS_AMT, EVO_PRESS_DEST, 16 }, { EVO_BREATH_AMT, EVO_BREATH_DEST, 17 },
+                                        { EVO_FOOT_AMT, EVO_FOOT_DEST, 18 } };
+    static const int8_t sync_shift[10] = { 5, 4, 3, 2, 1, 0, -1, -2, -3, -4 };   /* 151..160: beats per cycle = 2^shift */
 
     for (uint32_t base = 0; base + EVO_BLK <= n; base += EVO_BLK) {
-        /* ---- control rate ---- */
+        /* ---- control rate: LFOs and sources ---- */
+        const uint8_t *p0 = e->patch.p;
+        modacc_t a;
+        int32_t src[25], lfov[4];
+        uint8_t qq[EVO_NPARAMS];
+        for (int i = 0; i < EVO_NPARAMS; i++) a.q[i] = p0[i];
+        for (int i = 0; i < 4; i++) { a.pm[i] = 0; a.lfm[i] = 0; a.lam[i] = 0; }
+        a.cutx = a.cutl = a.cutr = a.resl = a.resr = 0;
+        e->rng ^= e->rng << 13; e->rng ^= e->rng >> 17; e->rng ^= e->rng << 5;
+
+        for (int i = 0; i < 4; i++) {
+            int32_t f = clampi((int32_t)p0[lf[i]] + e->lfo_fm[i], 0, 160);
+            uint32_t inc, old = e->lfo_ph[i];
+            if (f <= 150) inc = EVO_LFO_INC[f];
+            else {
+                int k = sync_shift[f - 151];
+                uint32_t b = (uint32_t)p0[EVO_TEMPO] * 51945u;
+                inc = k >= 0 ? b >> k : b << -k;
+            }
+            e->lfo_ph[i] += inc;
+            if (e->lfo_ph[i] < old) e->lfo_sh[i] = (int32_t)(e->rng >> (16 - i)) % 65536 - 32768;
+            lfov[i] = lfo_value(p0[ls[i]], e->lfo_ph[i], e->lfo_sh[i]);
+        }
+        src[0] = 0;
+        for (int i = 1; i < 5; i++) src[i] = 0;                            /* sequencer: not yet */
+        for (int i = 0; i < 4; i++) src[5 + i] = lfov[i];
+        src[9] = e->ef.lvl >> 9; src[10] = e->ea.lvl >> 9; src[11] = e->e3.lvl >> 9;
+        src[12] = 0; src[13] = 0;                                          /* external input: not yet */
+        src[14] = e->bendraw;
+        for (int i = 0; i < 4; i++) src[15 + i] = e->ctl[i] * 258;
+        src[19] = e->vel * 258;
+        src[20] = ((int32_t)e->note - 64) * 512;
+        src[21] = 0;
+        src[22] = (int32_t)(e->rng >> 16) - 32768;
+        src[23] = clampi(e->last3, -32767, 32767);
+        src[24] = clampi(e->last4, -32767, 32767);
+
+        for (int i = 0; i < 4; i++) {                                      /* LFO routings: amount 1..100, over 100 = key sync */
+            int32_t am = p0[LFO_AMT[i]];
+            am = clampi((am > 100 ? am - 100 : am) + e->lfo_am[i], 0, 100);
+            mod_apply(&a, p0[ld[i]], (int32_t)(((int64_t)lfov[i] * am) >> 15));
+        }
+        {
+            int32_t vs = 100 - (int32_t)p0[EVO_ENV3_VEL] + (int32_t)p0[EVO_ENV3_VEL] * e->vel / 127;
+            int32_t am = ((int32_t)p0[EVO_ENV3_AMT] - 99) * vs / 100;
+            mod_apply(&a, p0[EVO_ENV3_DEST], (int32_t)(((int64_t)src[11] * am) >> 15));
+        }
+        for (int i = 0; i < 4; i++) {                                      /* the four slots */
+            int s = p0[slot[i][0]];
+            if (s && s <= 24)
+                mod_apply(&a, p0[slot[i][2]], (int32_t)(((int64_t)src[s] * ((int32_t)p0[slot[i][1]] - 99)) >> 15));
+        }
+        for (int i = 0; i < 5; i++)                                        /* velocity, wheel, pressure, breath, foot */
+            mod_apply(&a, p0[perf[i][1]], (int32_t)(((int64_t)src[perf[i][2]] * ((int32_t)p0[perf[i][0]] - 99)) >> 15));
+        for (int i = 0; i < 4; i++) { e->lfo_fm[i] = a.lfm[i]; e->lfo_am[i] = a.lam[i]; }
+        for (int i = 0; i < EVO_NPARAMS; i++) qq[i] = (uint8_t)clampi(a.q[i], PMIN[i], PMAX[i]);
+        const uint8_t *p = qq;
+        int32_t cutx = a.cutx, cutl = a.cutl, cutr = a.cutr, resl = a.resl, resr = a.resr;
+
+        /* ---- control rate: envelopes, pitch ---- */
         int lin = p[EVO_ENV_SHAPE];
         int32_t fl = env_tick(&e->ef, p[EVO_FILT_ATK], p[EVO_FILT_DEC], p[EVO_FILT_SUS], p[EVO_FILT_REL], lin);
         int32_t al = env_tick(&e->ea, p[EVO_VCA_ATK], p[EVO_VCA_DEC], p[EVO_VCA_SUS], p[EVO_VCA_REL], lin);
+        if (e->e3_wait) {
+            if (--e->e3_wait == 0) env_gate(&e->e3, 1);
+        } else {
+            env_tick(&e->e3, p[EVO_ENV3_ATK], p[EVO_ENV3_DEC], p[EVO_ENV3_SUS], p[EVO_ENV3_REL], lin);
+        }
 
         uint32_t inc[4], rinv[4];
         int target_note = e->note * 256;
         for (int i = 0; i < 4; i++) {
             int32_t c = glide_step(e, i, &e->cur[i], target_note);
-            int32_t pitch = (int32_t)p[fq[i]] * 256 + ((int32_t)p[fi[i]] - 50) * 256 / 100 + (c - 60 * 256) + e->bend;
+            int32_t pitch = (int32_t)p[fq[i]] * 256 + ((int32_t)p[fi[i]] - 50) * 256 / 100 + (c - 60 * 256) + e->bend + a.pm[i];
             inc[i] = pitch_inc(pitch);
             rinv[i] = (uint32_t)evo_udiv64(1ULL << 47, inc[i] ? inc[i] : 1u);
         }
@@ -296,17 +462,18 @@ void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
         int velf = e->vel;                                     /* 1..127 */
         int32_t fenv_amt = (int32_t)p[EVO_FILT_ENV_AMT] - 99;
         fenv_amt = fenv_amt * (100 - (int32_t)p[EVO_FILT_ENV_VEL] + (int32_t)p[EVO_FILT_ENV_VEL] * velf / 127) / 100;
-        int32_t cut8 = (int32_t)p[EVO_FILT_FREQ] * 8
+        int32_t cut8 = (int32_t)p[EVO_FILT_FREQ] * 8 + cutx
                      + ((((int32_t)(((int64_t)fl * fenv_amt) >> 11)) * 1312 / 99) >> 13)      /* fl * amt * 8*164/99 >> 24 */
                      + ((e->note - 60) * (int32_t)p[EVO_FILT_KEY] * 8) / 72;
         int32_t split8 = (int32_t)p[EVO_FILT_SPLIT] * 96 / 100;
         int64_t g[2], g1[2], k20[2];
         for (int c = 0; c < 2; c++) {
-            int32_t cc = clampi(cut8 + (c ? split8 : -split8), 0, 164 * 8);
+            int32_t cc = clampi(cut8 + (c ? split8 + cutr : -split8 + cutl), 0, 164 * 8);
             g[c] = EVO_FG[cc];
         }
-        int64_t k1 = (int64_t)(131072 - ((int32_t)p[EVO_RESONANCE] * (131072 - 1311)) / 100) << 4;   /* Q20 */
         for (int c = 0; c < 2; c++) {
+            int32_t rs = clampi((int32_t)p[EVO_RESONANCE] + (c ? resr : resl), 0, 100);
+            int64_t k1 = (int64_t)(131072 - (rs * (131072 - 1311)) / 100) << 4;   /* Q20 */
             k20[c] = k1;
             g1[c] = (int64_t)evo_udiv64(1ULL << 40, (uint64_t)((1LL << 20) + ((g[c] * (g[c] + k1)) >> 20)));
         }

@@ -98,6 +98,74 @@ static void test_modes(void)
     CHECK(!e.gate, "gate should be off");
 }
 
+
+static double rms_win(const int32_t *x, int n)
+{
+    double a = 0;
+    for (int i = 0; i < n; i++) a += (double)x[i] * x[i];
+    return sqrt(a / n);
+}
+
+static void test_mod(void)
+{
+    /* LFO1 (triangle, about 5 Hz) -> VCA amount: the level must swing; without the LFO it must not */
+    for (int on = 0; on < 2; on++) {
+        evo_t e; evo_init(&e);
+        evo_set(&e, EVO_FILT_FREQ, 164); evo_set(&e, EVO_VCA_LEVEL, 50); evo_set(&e, EVO_VCA_ENV_AMT, 50);
+        if (on) { evo_set(&e, EVO_LFO1_FREQ, 60); evo_set(&e, EVO_LFO1_AMT, 100); evo_set(&e, EVO_LFO1_DEST, 24); }
+        evo_note_on(&e, 48, 100);
+        render(&e, L, R, N / 2);
+        render(&e, L, R, N * 2);
+        double lo = 1e9, hi = 0;
+        for (int i = 0; i + 1024 <= N * 2; i += 1024) { double r = rms_win(L + i, 1024); if (r < lo) lo = r; if (r > hi) hi = r; }
+        printf("tremolo lfo=%d: rms window min %.0f max %.0f\n", on, lo, hi);
+        if (on) CHECK(hi > 1.8 * (lo + 1), "LFO to VCA did not swing the level (%.0f..%.0f)", lo, hi);
+        else CHECK(hi < 1.2 * (lo + 1), "level moves without an LFO (%.0f..%.0f)", lo, hi);
+    }
+    /* Env3 -> osc 1 frequency: starts high, settles lower (decay, sustain 0) */
+    {
+        evo_t e; evo_init(&e);
+        evo_set(&e, EVO_FILT_FREQ, 164); evo_set(&e, EVO_FILT_POLES, 0);
+        evo_set(&e, EVO_ENV3_DEST, 1); evo_set(&e, EVO_ENV3_AMT, 99 + 20); evo_set(&e, EVO_ENV3_DEC, 75); evo_set(&e, EVO_ENV3_SUS, 0);
+        evo_note_on(&e, 48, 100);
+        render(&e, L, R, 2048);
+        double early = measure(L, 2048);
+        render(&e, L, R, N * 2);
+        render(&e, L, R, N);
+        double late = measure(L, N), want = 130.81;
+        printf("env3 -> pitch: early %.1f Hz, late %.1f Hz (note %.1f)\n", early, late, want);
+        CHECK(early > 1.5 * want, "Env3 did not raise the pitch at the start (%.1f)", early);
+        CHECK(fabs(1200 * log2(late / want)) < 10, "pitch did not return (%.1f)", late);
+    }
+    /* mod slot: mod wheel -> filter frequency opens the filter */
+    {
+        double lvl[2];
+        for (int w = 0; w < 2; w++) {
+            evo_t e; evo_init(&e);
+            evo_set(&e, EVO_FILT_FREQ, 40); evo_set(&e, EVO_FILT_ENV_AMT, 99);
+            evo_set(&e, EVO_MOD1_SRC, 15); evo_set(&e, EVO_MOD1_AMT, 99 + 99); evo_set(&e, EVO_MOD1_DEST, 20);
+            evo_ctl(&e, 0, w ? 127 : 0);
+            evo_note_on(&e, 60, 100);
+            render(&e, L, R, N / 2); render(&e, L, R, 4096);
+            lvl[w] = rms_win(L, 4096);
+        }
+        printf("wheel -> filter: rms %.0f -> %.0f\n", lvl[0], lvl[1]);
+        CHECK(lvl[1] > 2.0 * lvl[0], "mod wheel did not open the filter (%.0f -> %.0f)", lvl[0], lvl[1]);
+    }
+    /* Env3 delay: no pitch effect until the delay passes */
+    {
+        evo_t e; evo_init(&e);
+        evo_set(&e, EVO_FILT_FREQ, 164); evo_set(&e, EVO_FILT_POLES, 0);
+        evo_set(&e, EVO_ENV3_DEST, 1); evo_set(&e, EVO_ENV3_AMT, 99 + 20); evo_set(&e, EVO_ENV3_DEC, 110); evo_set(&e, EVO_ENV3_SUS, 100);
+        evo_set(&e, EVO_ENV3_DELAY, 80);
+        evo_note_on(&e, 48, 100);
+        render(&e, L, R, 4096);
+        double early = measure(L, 4096);
+        CHECK(fabs(1200 * log2(early / 130.81)) < 10, "Env3 delay: pitch moved before the delay (%.1f Hz)", early);
+        printf("env3 delay: pitch before delay %.1f Hz\n", early);
+    }
+}
+
 static unsigned rnd(unsigned *s) { *s ^= *s << 13; *s ^= *s >> 17; *s ^= *s << 5; return *s; }
 
 static void fuzz(int cases)
@@ -143,7 +211,7 @@ static void bench(void)
 int main(int argc, char **argv)
 {
     const char *cmd = argc > 1 ? argv[1] : "test";
-    if (!strcmp(cmd, "test")) { test_pitch(); test_digital_pitch(); test_release(); test_modes(); fuzz(300); }
+    if (!strcmp(cmd, "test")) { test_pitch(); test_digital_pitch(); test_release(); test_modes(); test_mod(); fuzz(300); }
     else if (!strcmp(cmd, "fuzz")) fuzz(argc > 2 ? atoi(argv[2]) : 3000);
     else if (!strcmp(cmd, "bench")) bench();
     else if (!strcmp(cmd, "wav") && argc > 4) {

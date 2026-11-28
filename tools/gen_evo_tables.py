@@ -73,6 +73,16 @@ for g in range(1, 101):
     t_oct = 2.0 * 2 ** (g / 10.0)
     glide.append(min(65535, round(12 * 256 * BLK_MS / t_oct)))
 
+# ---------------------------------------------------------------- LFO rate 0..150 (unsynced): phase step per block
+# f = 0.03 Hz * 2^(p / 11.5): 0.03 Hz .. 245 Hz. 151..160 are tempo-synced (computed in the core).
+lfo = []
+for i in range(151):
+    f = 0.03 * 2 ** (i / 11.5)
+    lfo.append(min(2 ** 32 - 1, round(f / (FS / BLK) * 2 ** 32)))
+
+# blocks an envelope-3 delay of the given time index lasts (time index 0..110 as the envelopes)
+env_blk = [max(1, round(max(1.0, (2 ** (i / 8.0)) / BLK_MS))) for i in range(111)]
+
 # ---------------------------------------------------------------- tanh, Q15, x = i/64, i in 0..256
 tanh = [round(32767 * math.tanh(i / 64.0)) for i in range(257)]
 
@@ -183,6 +193,8 @@ body += table("uint32_t", "EVO_FG", fg, 8,
 body += table("uint32_t", "EVO_ENV_LIN", env_lin, 8, "envelope time 0..110: linear step per block, Q24 of full scale")
 body += table("uint16_t", "EVO_ENV_EXP", env_exp, 8, "envelope time 0..110: exponential coefficient per block, Q16")
 body += table("uint16_t", "EVO_GLIDE", glide, 10, "glide 0..100: step per block in 1/256 semitone (0 = none)")
+body += table("uint32_t", "EVO_LFO_INC", lfo, 8, "LFO 0..150: phase step per control block (2^32 = one cycle)")
+body += table("uint16_t", "EVO_ENV_BLK", env_blk, 10, "envelope time 0..110 as a number of control blocks")
 body += table("int16_t", "EVO_TANH", tanh, 10, "tanh(i / 64), Q15, i = 0..256")
 body += "/* the 128-wave bank, 128 samples each; 0..94 generated here, 95 blank, 96..127 user slots (copies of 0..31) */\n"
 body += "static const int16_t EVO_WAVES[128][128] = {\n"
