@@ -393,7 +393,7 @@ static void app_main(void)
             val_shadow[idx] = n;
             ev_push(EV_SET, (uint8_t)idx, (uint8_t)n);
         }
-        /* buttons: 0 octave down, 1 octave up, 2 reset the patch, 3 start/stop the sequencer,
+        /* buttons: 0 octave down, 1 octave up, 2 back to the factory patch, 7/8 previous/next patch, 3 start/stop the sequencer,
          * 4 parameter / sequence editing, 5 next sequence (4 lanes) */
         d = fm1_in.buttons & ~last_buttons;
         last_buttons = fm1_in.buttons;
@@ -409,14 +409,11 @@ static void app_main(void)
         if (d & 8u) { seq_running ^= 1u; ev_push(EV_SEQRUN, (uint8_t)seq_running, 0); }
         if (d & 16u) seq_edit ^= 1u;
         if (d & 32u) lane = (lane + 1u) & 3u;
-        if (d & 4u) {
-            ev_push(EV_RESET, 0, 0);
-            {
-                evo_patch_t def;                        /* the ISR resets the real patch; here only the shadow */
-                evo_patch_init(&def);
-                for (i = 0; i < EVO_NPARAMS; i++)
-                    val_shadow[i] = def.p[i];
-            }
+        if (d & 4u) {                                       /* button 3: back to the factory patch */
+            seq_running = 0;
+            ev_push(EV_PRESET, (uint8_t)preset, 0);
+            load_preset_shadow(preset, val_shadow, seqv);
+            last_idx = last_val = ~0u; bar_a = bar_b = ~0u;
         }
         /* the keys: bit 0 = F3 (MIDI 53) */
         if (shown_keys != fm1_in.notes) {
