@@ -22,7 +22,7 @@ typedef struct {
 } evo_patch_t;
 
 typedef struct { int32_t lvl; uint8_t st; } evo_env_t;
-typedef struct { int64_t s1, s2; } evo_svf_t;
+typedef struct { int32_t s1, s2; } evo_svf_t;
 
 typedef struct {
     evo_patch_t patch;

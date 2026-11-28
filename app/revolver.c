@@ -201,12 +201,21 @@ static void ota_commit(const uint8_t *parm)
     fm1_enter_update(parm);
 }
 
-/* a fault: red screen, then reset; the record in fm1_crash survives and is shown on the next boot ('c') */
+static void draw_dec8(uint32_t x, uint32_t y, uint32_t v);
+/* a fault: red screen with the record as numbers for 20 s, then reset; the record in fm1_crash survives and is shown on the next boot ('c') */
 static void fm1_fault(const fm1_crash_t *c)
 {
-    (void)c;
+    uint32_t i, v;
     lcd_rect(0, 0, 240, 240, RED);
-    fm1_delay_ms(1500);
+    /* show the record as decimal numbers (white on red): vector, pc, rets, sp. Photograph this and send it. */
+    for (i = 0; i < 4u; i++) {
+        v = i == 0 ? c->vec : i == 1 ? c->pc : i == 2 ? c->rets : c->sp;
+        draw_dec8(10, 10u + i * 40u, v);
+    }
+    for (i = 0; i < 20u * 20u; i++) {            /* about 20 s, then reboot */
+        fm1_wdt_feed();
+        fm1_delay_ms(50);
+    }
     fm1_reboot();
 }
 
@@ -287,6 +296,20 @@ static void draw_num(uint32_t x, uint32_t y, uint32_t v, uint16_t col)
                 k = 14u - (r * 3u + c);
                 if ((DIG[dv] >> k) & 1u)
                     lcd_rect(x + d * 20u + c * 6u, y + r * 6u, 5, 5, col);
+            }
+    }
+}
+
+static void draw_dec8(uint32_t x, uint32_t y, uint32_t v)
+{
+    uint32_t d, r, c, k, dv, div = 10000000u;
+    for (d = 0; d < 8u; d++, div /= 10u) {
+        dv = (v / div) % 10u;
+        for (r = 0; r < 5u; r++)
+            for (c = 0; c < 3u; c++) {
+                k = 14u - (r * 3u + c);
+                if ((DIG[dv] >> k) & 1u)
+                    lcd_rect(x + d * 28u + c * 7u, y + r * 6u, 6, 5, WHT);
             }
     }
 }
