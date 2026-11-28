@@ -253,6 +253,19 @@ static void test_fx(void)
         if (on) CHECK(echo > 20 * (before + 1), "no echo (%.0f vs %.0f)", echo, before);
         else CHECK(echo < 5, "echo without the delay (%.0f)", echo);
     }
+    /* the CPU safety switch bypasses the delay */
+    {
+        static evo_t e; evo_init(&e);
+        evo_set(&e, EVO_FILT_FREQ, 164); evo_set(&e, EVO_VCA_REL, 0); evo_set(&e, EVO_VCA_DEC, 0); evo_set(&e, EVO_VCA_SUS, 0);
+        evo_set(&e, EVO_DLY1_TIME, 20); evo_set(&e, EVO_DLY1_LEVEL, 100);
+        e.lite = 1;
+        evo_note_on(&e, 48, 100);
+        render(&e, L, R, 256);
+        evo_note_off(&e, 48);
+        render(&e, L + 256, R + 256, 4096 - 256);
+        double echo = rms_win(L + 1100, 200);
+        CHECK(echo < 5, "lite mode still echoes (%.0f)", echo);
+    }
     /* feedback tuned to C2 (65.4 Hz): after the oscillator is muted the loop keeps ringing, period about 674 samples */
     {
         static evo_t e; evo_init(&e);

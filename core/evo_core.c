@@ -575,7 +575,7 @@ void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
         }
         int64_t k2 = 1482910, g2[2];
         for (int c = 0; c < 2; c++) g2[c] = (int64_t)evo_udiv64(1ULL << 40, (uint64_t)((1LL << 20) + ((g[c] * (g[c] + k2)) >> 20)));
-        int poles4 = p[EVO_FILT_POLES];
+        int poles4 = p[EVO_FILT_POLES] && e->lite < 2;
 
         int32_t vamt = p[EVO_VCA_ENV_AMT];
         vamt = vamt * (100 - (int32_t)p[EVO_VCA_ENV_VEL] + (int32_t)p[EVO_VCA_ENV_VEL] * velf / 127) / 100;
@@ -620,6 +620,7 @@ void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
             }
         }
         int32_t dfi = p[EVO_DLY_FB_IN], dff = p[EVO_DLY_FB_FILT];
+        if (e->lite) { hp_in = hp_out = dist_in = dist_out = 0; hack = 0; fbg = 0; dl[0] = dl[1] = dl[2] = 0; dff = 0; }
 
         /* ---- audio rate ---- */
         for (uint32_t s = 0; s < EVO_BLK; s++) {

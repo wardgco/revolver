@@ -25,7 +25,7 @@ jobs:
         run: |
           export JIELI_TOOLCHAIN="$HOME/.jieli/toolchain" AC79_SDK="$HOME/fw-AC79_AIoT_SDK"
           sh app/build.sh
-          python3 tools/fm1pkg_make.py app/build/revolver.bin build/loader/ota.bin build/revolver.fwsc --product FM-1_1300
+          python3 tools/fm1pkg_make.py app/build/revolver.bin build/loader/ota.bin build/revolver.fwsc --product FM-1_990
           ls -la build/revolver.fwsc
       - name: Print the package as text (so it can be fetched from the log)
         run: |

@@ -27,7 +27,7 @@
 #if HWTEST_EXPERIMENTAL                 /* the identity the installer sees, == the package's (fm1pkg.py --product) */
 #define FELUCCA_ID "FM-1_1210"
 #else
-#define FELUCCA_ID "FM-1_1300"
+#define FELUCCA_ID "FM-1_990"
 #endif
 #define RING_PUBLISH() __asm__ volatile("" ::: "memory")
 #if HWTEST_EXPERIMENTAL
@@ -232,7 +232,8 @@ static void ev_push(uint8_t t, uint8_t a, uint8_t b)
     evq_w = n;
 }
 
-static volatile uint32_t audio_halves, audio_max_us;
+static volatile uint32_t audio_halves, audio_max_us, audio_last_us;
+static uint32_t over_budget;
 void fm1_alnk0_irq(void)
 {
     uint8_t p = fm1_audio_pending();
@@ -248,7 +249,7 @@ void fm1_alnk0_irq(void)
             case EV_SET:      evo_set(&synth, evq[evq_r].a, evq[evq_r].b); break;
             case EV_SEQSET:   evo_seq_set(&synth, evq[evq_r].a >> 4, evq[evq_r].a & 15, evq[evq_r].b); break;
             case EV_SEQRUN:   if (evq[evq_r].a) evo_seq_start(&synth); else evo_seq_stop(&synth); break;
-            case EV_PRESET:   evo_seq_stop(&synth); evo_all_off(&synth); evo_preset(&synth.patch, evq[evq_r].a); break;
+            case EV_PRESET:   synth.lite = 0; over_budget = 0; evo_seq_stop(&synth); evo_all_off(&synth); evo_preset(&synth.patch, evq[evq_r].a); break;
             default:          evo_seq_stop(&synth); evo_all_off(&synth); evo_patch_init(&synth.patch); break;
             }
             evq_r = (uint8_t)((evq_r + 1u) & 31u);
@@ -261,8 +262,14 @@ void fm1_alnk0_irq(void)
         fm1_audio_ack_half();
         audio_halves++;
         us = (fm1_ticks() - t0) / FM1_TICKS_PER_US;
+        audio_last_us = us;
         if (us > audio_max_us)
             audio_max_us = us;
+        /* a half is 128 frames = 2902 us. Over 83 % three times running: bypass the effects, then the 4-pole filter */
+        if (us > 2400u) {
+            if (++over_budget >= 3u) { over_budget = 0; if (synth.lite < 2u) synth.lite++; }
+        } else
+            over_budget = 0;
     }
 }
 extern void isr_alnk0(void);
@@ -322,10 +329,13 @@ static void app_main(void)
     uint32_t idx = 0, last_idx = ~0u, last_val = ~0u, octave = 0;
     int32_t val_shadow[EVO_NPARAMS];
     uint8_t seqv[4][16];
-    uint32_t seq_edit = 0, lane = 0, step = 0, seq_running = 0, last_seq_edit = ~0u, preset, last_preset = ~0u;
+    uint32_t seq_edit = 0, lane = 0, step = 0, seq_running = 0, last_seq_edit = ~0u, preset, last_preset = ~0u, last_cpu = 0;
     {
         uint32_t f = irq_save();
-        flash_ok = FL_FAR(fl_jedec_ram)() == 0x856014u;
+        {
+            uint32_t id = FL_FAR(fl_jedec_ram)();
+            flash_ok = id == 0x856014u || id == 0xB36014u;   /* the two 1 MiB parts found in FM-1 units (as Felucca 1.8.2+) */
+        }
         irq_restore(f);
         if (flash_ok)
             ota_boot_cleanup();
@@ -442,6 +452,13 @@ static void app_main(void)
             show_bar(60, b_num, seq_edit ? 102u : PMAXV[idx], seq_edit ? GRN : WHT, &bar_a);
             show_bar(80, a_num, seq_edit ? 63u : 127u, seq_edit ? GRN : YEL, &bar_b);
             lcd_rect(4, 130, 10, 8, seq_running ? RED : DIM);
+            {                                           /* CPU load of the audio interrupt, and the safety state */
+                static uint32_t cpu_w = ~0u, lite_shown = ~0u;
+                uint32_t us = audio_max_us;
+                if (now - last_cpu >= 500u) { last_cpu = now; audio_max_us = 0; }
+                show_bar(220, us > 2902u ? 2902u : us, 2902u, us > 2400u ? RED : (us > 2000u ? YEL : GRN), &cpu_w);
+                if (synth.lite != lite_shown) { lite_shown = synth.lite; lcd_rect(200, 130, 30, 8, lite_shown ? RED : DIM); }
+            }
             if (preset != last_preset) { draw_num(130, 100, preset, CYN); last_preset = preset; }
         }
         for (i = 0; i < 4; i++)

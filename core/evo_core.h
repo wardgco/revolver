@@ -58,6 +58,7 @@ typedef struct {
     int32_t  slop[4];            /* oscillator drift, 1/256 semitone */
     int32_t  hack_hold[2];
     uint8_t  hack_cnt;
+    uint8_t  lite;               /* CPU safety: 1 = effects bypassed, 2 = also 2-pole filter (set by the host when it runs out of time) */
     /* sequencer */
     uint32_t seq_ph;             /* step clock phase: wraps once per step */
     uint8_t  seq_run, seq_first, seq_on_gate, seq_pos[4];
