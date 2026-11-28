@@ -27,6 +27,14 @@ jobs:
           sh app/build.sh
           python3 tools/fm1pkg_make.py app/build/revolver.bin build/loader/ota.bin build/revolver.fwsc --product FM-1_990
           ls -la build/revolver.fwsc
+      - name: Where is the crash address? (symbols and code around it)
+        run: |
+          TC="$HOME/.jieli/toolchain"; E=app/build/hwtest/hwtest.elf
+          ls app/build app/build/hwtest | head -20
+          "$TC/common/bin/nm" -n $E | awk '{print}' > /tmp/syms.txt || true
+          echo "SYMS"; grep -n " [tTwW] " /tmp/syms.txt | head -150 | sed 's/^/SYM /'
+          "$TC/common/bin/objdump" -d $E > /tmp/dis.txt || true
+          echo "DIS"; grep -n -B40 -A12 "^02004[0-9a-f]\{3\}:" /tmp/dis.txt | grep -E "20049[b-f][0-9a-f]|2004[89][0-9a-f]{2}|2003e[0-9a-f]{2}|>:" | sed 's/^/DIS /' | head -200
       - name: Print the package as text (so it can be fetched from the log)
         run: |
           sha256sum build/revolver.fwsc
