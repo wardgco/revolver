@@ -194,7 +194,7 @@ static const engine_t ENG_EVOLVER = {
     },
     .presets = EVOLVER_PRESETS,
     .npresets = NELEM(EVOLVER_PRESETS),
-    .poly = 4,                   /* four voices, like the instrument it takes after: also a CPU cap until measured */
+    .poly = 4,                   /* the real Evolver is monophonic (one voice, two channels); 4 is only a CPU cap until measured */
     .keep = 0x13,                /* s[0], s[1]: the filter; s[4]: OSC 4's phase */
     .note_on = evo_note_on,
     .render = evo_render,

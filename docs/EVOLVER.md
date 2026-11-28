@@ -38,8 +38,8 @@ Four oscillators per voice, then a 12 dB/oct resonant low-pass.
 | OSC | WAVE, DIGI, XMOD, RATIO |
 | TONE | MIX, DTN, CUT, RES |
 
-Voices are capped at 4 (`.poly = 4`), like the instrument it takes after and as a CPU safeguard until it is
-measured on the device.
+Voices are capped at 4 (`.poly = 4`) only as a CPU safeguard until it is measured on the device. The real
+Evolver is monophonic (one voice with a left and a right channel), so this is not something it takes after.
 
 ## Not in this version
 
