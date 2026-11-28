@@ -2,7 +2,7 @@ name: package
 on:
   workflow_dispatch:
   push:
-    paths: ['.github/workflows/package.yml']
+    paths: ['.github/workflows/package.yml', 'app/**', 'core/**']
 
 jobs:
   felucca-fwsc:          # full Felucca package (.fwsc): for loading in the FM-1 emulator
@@ -21,10 +21,16 @@ jobs:
       - name: Build
         run: ./build.sh
       - run: ls -la build/*.fwsc
+      - name: Build the Revolver app and package it
+        run: |
+          export JIELI_TOOLCHAIN="$HOME/.jieli/toolchain" AC79_SDK="$HOME/fw-AC79_AIoT_SDK"
+          sh app/build.sh
+          python3 tools/fm1pkg_make.py app/build/revolver.bin build/loader/ota.bin build/revolver.fwsc --product FM-1_1300
+          ls -la build/revolver.fwsc
       - name: Print the package as text (so it can be fetched from the log)
         run: |
-          sha256sum build/*.fwsc
-          echo "B64BEGIN"; base64 -w 200 build/*.fwsc | sed 's/^/B64 /'; echo "B64END"
+          sha256sum build/revolver.fwsc
+          echo "B64BEGIN"; base64 -w 200 build/revolver.fwsc | sed 's/^/B64 /'; echo "B64END"
       - uses: actions/upload-artifact@v4
         with:
           name: felucca-fwsc

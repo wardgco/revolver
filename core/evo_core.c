@@ -1,8 +1,18 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 the Revolver authors */
-#include <string.h>
 #include "evo_core.h"
 #include "evo_tables.h"
+
+/* no libc: the core must build freestanding */
+static void evo_move(uint8_t *d, const uint8_t *s, int n)   /* for short, overlapping moves towards lower addresses */
+{
+    for (int i = 0; i < n; i++) d[i] = s[i];
+}
+static void evo_zero(void *p, unsigned n)
+{
+    uint8_t *b = (uint8_t *)p;
+    while (n--) *b++ = 0;
+}
 
 /* ---- assumptions (the manual does not state these; see docs/CORE.md) ----------------------------------
  * - Oscillator frequency value p sounds MIDI note p when the key played is MIDI note 60.
@@ -34,13 +44,14 @@ static const uint8_t PDEF[EVO_NPARAMS] = {
 
 void evo_patch_init(evo_patch_t *p)
 {
-    memcpy(p->p, PDEF, EVO_NPARAMS);
-    memset(p->seq, 102, sizeof p->seq);
+    for (int i = 0; i < EVO_NPARAMS; i++) p->p[i] = PDEF[i];
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 16; j++) p->seq[i][j] = 102;
 }
 
 void evo_init(evo_t *e)
 {
-    memset(e, 0, sizeof *e);
+    evo_zero(e, (unsigned)sizeof *e);
     evo_patch_init(&e->patch);
     e->bend = 0;
     e->rng = 0x1234567u;
@@ -203,13 +214,13 @@ void evo_note_on(evo_t *e, int note, int vel)
     note = clampi(note + (int)e->patch.p[EVO_KEY_XPOSE] - 37, 0, 127);
     for (int i = 0; i < e->nheld; i++)                     /* re-press: move to the top */
         if (e->held[i] == note) {
-            memmove(&e->held[i], &e->held[i + 1], (size_t)(e->nheld - i - 1));
-            memmove(&e->held_vel[i], &e->held_vel[i + 1], (size_t)(e->nheld - i - 1));
+            evo_move(&e->held[i], &e->held[i + 1], (e->nheld - i - 1));
+            evo_move(&e->held_vel[i], &e->held_vel[i + 1], (e->nheld - i - 1));
             e->nheld--;
             break;
         }
     if (e->nheld == 16) {
-        memmove(e->held, e->held + 1, 15); memmove(e->held_vel, e->held_vel + 1, 15);
+        evo_move(e->held, e->held + 1, (int)(15)); evo_move(e->held_vel, e->held_vel + 1, (int)(15));
         e->nheld--;
     }
     e->held[e->nheld] = (uint8_t)note;
@@ -223,8 +234,8 @@ void evo_note_off(evo_t *e, int note)
     note = clampi(note + (int)e->patch.p[EVO_KEY_XPOSE] - 37, 0, 127);
     for (int i = 0; i < e->nheld; i++)
         if (e->held[i] == note) {
-            memmove(&e->held[i], &e->held[i + 1], (size_t)(e->nheld - i - 1));
-            memmove(&e->held_vel[i], &e->held_vel[i + 1], (size_t)(e->nheld - i - 1));
+            evo_move(&e->held[i], &e->held[i + 1], (e->nheld - i - 1));
+            evo_move(&e->held_vel[i], &e->held_vel[i + 1], (e->nheld - i - 1));
             e->nheld--;
             settle(e, 0);
             return;
