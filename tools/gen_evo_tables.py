@@ -171,6 +171,21 @@ for i in range(32):                                                     # 96..12
     waves.append(list(waves[i]))
 assert len(waves) == 128
 
+def bandlimit(w, maxh):
+    """keep harmonics 0..maxh of a 128-sample wave (a plain DFT cut; user-slot waves get the same treatment)"""
+    out = [0.0] * N
+    for h in range(0, maxh + 1):
+        c = sum(w[n] * math.cos(2 * math.pi * h * n / N) for n in range(N)) * (2.0 / N)
+        sn = sum(w[n] * math.sin(2 * math.pi * h * n / N) for n in range(N)) * (2.0 / N)
+        if h == 0:
+            c *= 0.5
+        for n in range(N):
+            out[n] += c * math.cos(2 * math.pi * h * n / N) + sn * math.sin(2 * math.pi * h * n / N)
+    return [int(max(-32767, min(32767, round(x)))) for x in out]
+
+
+# band-limited copies for higher notes: harmonics <= 31, 15, 7 (the core picks by the oscillator's pitch)
+mips = [[bandlimit(w, mh) for w in waves] for mh in (31, 15, 7)]
 flat = [v for w in waves for v in w]
 
 # ---------------------------------------------------------------- write
@@ -204,6 +219,14 @@ body += "/* the 128-wave bank, 128 samples each; 0..94 generated here, 95 blank,
 body += "static const int16_t EVO_WAVES[128][128] = {\n"
 for w in waves:
     body += "    {" + ", ".join(str(v) for v in w) + "},\n"
+body += "};\n"
+body += "/* band-limited copies of the bank for high notes: harmonics up to 31, 15 and 7 */\n"
+body += "static const int16_t EVO_WAVES_MIP[3][128][128] = {\n"
+for m in mips:
+    body += "  {\n"
+    for w in m:
+        body += "    {" + ", ".join(str(v) for v in w) + "},\n"
+    body += "  },\n"
 body += "};\n"
 
 out = sys.argv[1] if len(sys.argv) > 1 else "core/evo_tables.h"

@@ -134,9 +134,13 @@ static int32_t osc_analog(uint32_t ph, uint32_t inc, uint32_t rinv, int shape)
     return shape == 1 ? tri : (saw + tri) >> 1;
 }
 
-static int32_t osc_digital(uint32_t ph, int wave)
+/* inc is the oscillator's phase step: the harmonics that fit under half the sample rate decide which copy of the wave is used */
+static int32_t osc_digital(uint32_t ph, uint32_t inc, int wave)
 {
-    const int16_t *w = EVO_WAVES[wave];
+    const int16_t *w = inc < (1u << 25) ? EVO_WAVES[wave]            /* up to 63 harmonics: below ~690 Hz at 44.1k */
+                     : inc < (1u << 26) ? EVO_WAVES_MIP[0][wave]      /* 31 */
+                     : inc < (1u << 27) ? EVO_WAVES_MIP[1][wave]      /* 15 */
+                     :                    EVO_WAVES_MIP[2][wave];     /* 7 */
     uint32_t i = ph >> 25, fr = (ph >> 9) & 0xFFFFu;
     int32_t a = w[i], b = w[(i + 1) & 127];
     return a + mul16(b - a, (int32_t)fr);
@@ -643,8 +647,8 @@ void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
             int32_t o2 = osc_analog(e->ph[1], inc[1], rinv[1], sh2);
             uint32_t p3 = e->ph[2] + (uint32_t)(e->last4 * fm43) * 1024u;
             uint32_t p4 = e->ph[3] + (uint32_t)(e->last3 * fm34) * 1024u;
-            int32_t o3 = osc_digital(p3, w3 & 127);
-            int32_t o4 = osc_digital(p4, w4 & 127);
+            int32_t o3 = osc_digital(p3, inc[2], w3 & 127);
+            int32_t o4 = osc_digital(p4, inc[3], w4 & 127);
             int32_t r3 = o3 + ((mul15(o3, e->last4) - o3) * rm43) / 100;
             int32_t r4 = o4 + ((mul15(o4, e->last3) - o4) * rm34) / 100;
             e->last3 = r3; e->last4 = r4;

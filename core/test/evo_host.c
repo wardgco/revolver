@@ -72,6 +72,27 @@ static void test_digital_pitch(void)
     printf("osc3 sine A3: %.2f Hz\n", g);
 }
 
+/* the digital oscillator on a high saw: the energy that is NOT on a harmonic of the note (aliasing), in dB below the total */
+static void test_alias(void)
+{
+    int notes[3] = { 84, 96, 105 };
+    for (int k = 0; k < 3; k++) {
+        evo_t e; evo_init(&e);
+        evo_set(&e, EVO_OSC1_LEVEL, 0); evo_set(&e, EVO_OSC3_LEVEL, 100); evo_set(&e, EVO_OSC3_WAVE, 2);
+        evo_set(&e, EVO_FILT_FREQ, 164); evo_set(&e, EVO_FILT_POLES, 0);
+        evo_note_on(&e, notes[k], 100);
+        render(&e, L, R, N / 4); render(&e, L, R, 8192);
+        double f = 8.175798915643707 * pow(2.0, notes[k] / 12.0), tot = 0, bad = 0;
+        for (int b = 1; b < 4096; b++) {                          /* DFT in 1/2-bin steps is overkill: use bins at k*fs/8192 */
+            double re = 0, im = 0, fb = b * 44100.0 / 8192.0;
+            for (int n = 0; n < 8192; n++) { double w = 0.5 - 0.5 * cos(2 * 3.14159265358979 * n / 8192); re += w * L[n] * cos(2 * 3.14159265358979 * b * n / 8192.0); im += w * L[n] * sin(2 * 3.14159265358979 * b * n / 8192.0); }
+            double p = re * re + im * im, h = fb / f, d = fabs(h - floor(h + 0.5)) * f;   /* Hz from the nearest harmonic */
+            tot += p; if (d > 60.0) bad += p;
+        }
+        printf("alias note %d (%.0f Hz): %.1f dB below total\n", notes[k], f, 10 * log10(bad / tot + 1e-12));
+    }
+}
+
 static void test_release(void)
 {
     evo_t e; evo_init(&e);
@@ -374,7 +395,7 @@ static void bench(void)
 int main(int argc, char **argv)
 {
     const char *cmd = argc > 1 ? argv[1] : "test";
-    if (!strcmp(cmd, "test")) { test_pitch(); test_digital_pitch(); test_release(); test_modes(); test_mod(); test_seq(); test_fx(); fuzz(300); }
+    if (!strcmp(cmd, "test")) { test_pitch(); test_digital_pitch(); test_alias(); test_release(); test_modes(); test_mod(); test_seq(); test_fx(); fuzz(300); }
     else if (!strcmp(cmd, "presets")) presets(argc > 2 ? argv[2] : NULL);
     else if (!strcmp(cmd, "fuzz")) fuzz(argc > 2 ? atoi(argv[2]) : 3000);
     else if (!strcmp(cmd, "bench")) bench();
