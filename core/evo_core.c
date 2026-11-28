@@ -573,9 +573,9 @@ void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
         int sync = p[EVO_OSC_SYNC];
         int32_t noise = p[EVO_NOISE_VOL];
         int pan = p[EVO_OUT_PAN];
-        int32_t same = pan <= 3 ? 100 - (pan * 50) / 3 : 50 - ((pan - 3) * 50) / 3;  /* % of a channel that stays on its own side */
-        if (pan > 3) same = 50 - ((pan - 3) * 50) / 3;                                  /* 50..0 */
-        int32_t other = 100 - same;
+        /* pan 0 stereo, 3 mono (both channels on both outputs), 6 reversed: how much of the other channel joins each output */
+        int32_t cross = pan <= 3 ? (pan * 100) / 3 : ((6 - pan) * 100) / 3;
+        int swap = pan > 3;
 
         /* ---- audio rate ---- */
         for (uint32_t s = 0; s < EVO_BLK; s++) {
@@ -596,8 +596,8 @@ void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
             e->rng ^= e->rng << 13; e->rng ^= e->rng >> 17; e->rng ^= e->rng << 5;
             int32_t nz = ((int32_t)(e->rng >> 16) - 32768) * noise / 100;
 
-            int32_t xl = ((o1 * lev[0] + r3 * lev[2]) / 100) / 2 + nz / 2;
-            int32_t xr = ((o2 * lev[1] + r4 * lev[3]) / 100) / 2 + nz / 2;
+            int32_t xl = (o1 * lev[0] + r3 * lev[2]) / 100 + nz / 2;
+            int32_t xr = (o2 * lev[1] + r4 * lev[3]) / 100 + nz / 2;
 
             int32_t yl = svf(&e->f[0][0], xl, g[0], k20[0], g1[0]);
             int32_t yr = svf(&e->f[1][0], xr, g[1], k20[1], g1[1]);
@@ -607,7 +607,9 @@ void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
             }
             yl = (int32_t)(((int64_t)yl * gain) >> 16);
             yr = (int32_t)(((int64_t)yr * gain) >> 16);
-            int32_t ml = (yl * same + yr * other) / 100, mr = (yr * same + yl * other) / 100;
+            int32_t ml, mr;
+            if (!swap) { ml = yl + yr * cross / 100; mr = yr + yl * cross / 100; }
+            else       { ml = yr + yl * cross / 100; mr = yl + yr * cross / 100; }
             out_l[base + s] = softclip(ml);
             out_r[base + s] = softclip(mr);
         }

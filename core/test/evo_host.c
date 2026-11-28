@@ -41,7 +41,7 @@ static void wav(const char *fn, const int32_t *l, const int32_t *r, int n)
 }
 
 #define N (EVO_TBL_FS)
-static int32_t L[N * 4], R[N * 4];
+static int32_t L[N * 6], R[N * 6];
 
 static void test_pitch(void)
 {
@@ -196,6 +196,38 @@ static void test_seq(void)
     evo_seq_stop(&e);
 }
 
+static void presets(const char *dir)
+{
+    for (int n = 0; n < EVO_NPRESETS; n++) {
+        evo_t e; evo_init(&e);
+        evo_preset(&e.patch, n);
+        int secs = 5, total = secs * N;
+        int seq = e.patch.p[EVO_SEQ1_DEST] != 0;
+        if (seq) evo_seq_start(&e);
+        int note = 48 + (n == 3 ? 12 : 0);
+        int t_on[3] = { 0, N * 2 + N / 4, N * 3 + N / 2 }, notes[3] = { note, note + 7, note + 12 };
+        int t_off[3] = { N * 2 - N / 4, N * 3 + N / 4, N * 4 + N / 2 };
+        for (int o = 0; o < total; o += 512) {
+            for (int k = 0; k < 3; k++) {
+                if (!seq && o <= t_on[k] && t_on[k] < o + 512) evo_note_on(&e, notes[k], 100);
+                if (!seq && o <= t_off[k] && t_off[k] < o + 512) evo_note_off(&e, notes[k]);
+            }
+            evo_render(&e, L + o, R + o, 512);
+        }
+        int pk = 0; double a = 0;
+        for (int i = 0; i < total; i++) { int v = abs(L[i]) > abs(R[i]) ? abs(L[i]) : abs(R[i]); if (v > pk) pk = v; a += (double)L[i] * L[i] + (double)R[i] * R[i]; }
+        printf("preset %d %-11s peak %5d (%.1f dBFS) rms %5.0f\n", n, EVO_PRESET_NAME[n], pk, 20 * log10((pk + 1) / 32768.0), sqrt(a / (2.0 * total)));
+        CHECK(pk > 800, "preset %s is silent (peak %d)", EVO_PRESET_NAME[n], pk);
+        CHECK(pk < 32700, "preset %s hits the limiter (peak %d)", EVO_PRESET_NAME[n], pk);
+        if (dir) {
+            char fn[256];
+            snprintf(fn, sizeof fn, "%s/%d_%s.wav", dir, n, EVO_PRESET_NAME[n]);
+            for (char *c = fn + strlen(dir) + 1; *c; c++) if (*c == ' ') *c = '_';
+            wav(fn, L, R, total);
+        }
+    }
+}
+
 static unsigned rnd(unsigned *s) { *s ^= *s << 13; *s ^= *s >> 17; *s ^= *s << 5; return *s; }
 
 static void fuzz(int cases)
@@ -245,6 +277,7 @@ int main(int argc, char **argv)
 {
     const char *cmd = argc > 1 ? argv[1] : "test";
     if (!strcmp(cmd, "test")) { test_pitch(); test_digital_pitch(); test_release(); test_modes(); test_mod(); test_seq(); fuzz(300); }
+    else if (!strcmp(cmd, "presets")) presets(argc > 2 ? argv[2] : NULL);
     else if (!strcmp(cmd, "fuzz")) fuzz(argc > 2 ? atoi(argv[2]) : 3000);
     else if (!strcmp(cmd, "bench")) bench();
     else if (!strcmp(cmd, "wav") && argc > 4) {

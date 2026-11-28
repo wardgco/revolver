@@ -57,6 +57,9 @@ typedef struct {
 
 void evo_patch_init(evo_patch_t *p);
 void evo_init(evo_t *e);
+#define EVO_NPRESETS 8
+extern const char *const EVO_PRESET_NAME[EVO_NPRESETS];
+void evo_preset(evo_patch_t *p, int n);      /* factory patch n, over the defaults (core/evo_presets.c) */
 void evo_set(evo_t *e, int idx, int value);          /* clamps to the parameter's range */
 void evo_note_on(evo_t *e, int note, int vel);
 void evo_note_off(evo_t *e, int note);

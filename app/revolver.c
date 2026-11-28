@@ -69,6 +69,7 @@ static void cpu1_job(uint32_t n)                    /* runs on the second core, 
 }
 #endif
 #include "evo_core.c"
+#include "evo_presets.c"
 static uint32_t boots_ok;
 /* volatile (felucca-bsp#17): a static the compiler sees only ever given the magic took it as zero at start, shrank
  * magic and pending to 1-bit flags and dropped the compare, so what the stock firmware left in RAM passed for a
@@ -218,7 +219,7 @@ static int32_t outl[HALF_FRAMES], outr[HALF_FRAMES];
 static evo_t synth;
 
 /* main loop -> audio ISR, one writer and one reader */
-enum { EV_NOTE_ON, EV_NOTE_OFF, EV_SET, EV_RESET, EV_SEQSET, EV_SEQRUN };
+enum { EV_NOTE_ON, EV_NOTE_OFF, EV_SET, EV_RESET, EV_SEQSET, EV_SEQRUN, EV_PRESET };
 static struct { uint8_t t, a, b; } evq[32];
 static volatile uint8_t evq_w, evq_r;
 static void ev_push(uint8_t t, uint8_t a, uint8_t b)
@@ -247,6 +248,7 @@ void fm1_alnk0_irq(void)
             case EV_SET:      evo_set(&synth, evq[evq_r].a, evq[evq_r].b); break;
             case EV_SEQSET:   evo_seq_set(&synth, evq[evq_r].a >> 4, evq[evq_r].a & 15, evq[evq_r].b); break;
             case EV_SEQRUN:   if (evq[evq_r].a) evo_seq_start(&synth); else evo_seq_stop(&synth); break;
+            case EV_PRESET:   evo_seq_stop(&synth); evo_all_off(&synth); evo_preset(&synth.patch, evq[evq_r].a); break;
             default:          evo_seq_stop(&synth); evo_all_off(&synth); evo_patch_init(&synth.patch); break;
             }
             evq_r = (uint8_t)((evq_r + 1u) & 31u);
@@ -303,13 +305,24 @@ static void show_bar(uint32_t y, uint32_t v, uint32_t max, uint16_t col, uint32_
 #define KEY_X(i) (4u + ((i) % 9u) * 26u)
 #define KEY_Y(i) (150u + ((i) / 9u) * 22u)
 
+static void load_preset_shadow(uint32_t n, int32_t *val, uint8_t seqv[4][16])
+{
+    evo_patch_t pt;
+    uint32_t i;
+    evo_preset(&pt, (int)n);
+    for (i = 0; i < EVO_NPARAMS; i++)
+        val[i] = pt.p[i];
+    for (i = 0; i < 64u; i++)
+        seqv[i >> 4][i & 15] = pt.seq[i >> 4][i & 15];
+}
+
 static void app_main(void)
 {
     uint32_t i, shown_keys = 0, last_buttons = 0, bar_a = ~0u, bar_b = ~0u;
     uint32_t idx = 0, last_idx = ~0u, last_val = ~0u, octave = 0;
     int32_t val_shadow[EVO_NPARAMS];
     uint8_t seqv[4][16];
-    uint32_t seq_edit = 0, lane = 0, step = 0, seq_running = 0, last_seq_edit = ~0u;
+    uint32_t seq_edit = 0, lane = 0, step = 0, seq_running = 0, last_seq_edit = ~0u, preset, last_preset = ~0u;
     {
         uint32_t f = irq_save();
         flash_ok = FL_FAR(fl_jedec_ram)() == 0x856014u;
@@ -322,17 +335,9 @@ static void app_main(void)
         val_shadow[i] = synth.patch.p[i];
     for (i = 0; i < 4u * 16u; i++)
         seqv[i >> 4][i & 15] = 102;
-    {   /* a demo pattern in sequence 1 (pitch, in semitones): 8 steps, then rst */
-        static const uint8_t demo[9] = { 0, 0, 7, 0, 12, 0, 7, 3, 101 };
-        for (i = 0; i < 9u; i++) {
-            seqv[0][i] = demo[i];
-            ev_push(EV_SEQSET, (uint8_t)i, demo[i]);
-        }
-        ev_push(EV_SET, EVO_SEQ1_DEST, 1);
-        ev_push(EV_SET, EVO_CLK_DIV, 6);
-        val_shadow[EVO_SEQ1_DEST] = 1;
-        val_shadow[EVO_CLK_DIV] = 6;
-    }
+    preset = 1;                                         /* boots into FAT BASS */
+    ev_push(EV_PRESET, (uint8_t)preset, 0);
+    load_preset_shadow(preset, val_shadow, seqv);
     lcd_init();
     lcd_rect(0, 0, 240, 240, BLK);
     for (i = 0; i < 27; i++)
@@ -394,6 +399,13 @@ static void app_main(void)
         last_buttons = fm1_in.buttons;
         if ((d & 1u) && octave > 0u) octave--;
         if ((d & 2u) && octave < 3u) octave++;
+        if ((d & 64u) || (d & 128u)) {                    /* buttons 7 / 8: previous / next factory patch */
+            preset = (d & 128u) ? (preset + 1u) % EVO_NPRESETS : (preset + EVO_NPRESETS - 1u) % EVO_NPRESETS;
+            seq_running = 0;
+            ev_push(EV_PRESET, (uint8_t)preset, 0);
+            load_preset_shadow(preset, val_shadow, seqv);
+            last_idx = last_val = ~0u; bar_a = bar_b = ~0u;
+        }
         if (d & 8u) { seq_running ^= 1u; ev_push(EV_SEQRUN, (uint8_t)seq_running, 0); }
         if (d & 16u) seq_edit ^= 1u;
         if (d & 32u) lane = (lane + 1u) & 3u;
@@ -433,6 +445,7 @@ static void app_main(void)
             show_bar(60, b_num, seq_edit ? 102u : PMAXV[idx], seq_edit ? GRN : WHT, &bar_a);
             show_bar(80, a_num, seq_edit ? 63u : 127u, seq_edit ? GRN : YEL, &bar_b);
             lcd_rect(4, 130, 10, 8, seq_running ? RED : DIM);
+            if (preset != last_preset) { draw_num(130, 100, preset, CYN); last_preset = preset; }
         }
         for (i = 0; i < 4; i++)
             lcd_rect(4u + i * 20u, 110, 16, 8, i == octave ? GRN : DIM);
