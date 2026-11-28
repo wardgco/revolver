@@ -21,6 +21,10 @@ jobs:
       - name: Build
         run: ./build.sh
       - run: ls -la build/*.fwsc
+      - name: Print the package as text (so it can be fetched from the log)
+        run: |
+          sha256sum build/*.fwsc
+          echo "B64BEGIN"; base64 -w 200 build/*.fwsc | sed 's/^/B64 /'; echo "B64END"
       - uses: actions/upload-artifact@v4
         with:
           name: felucca-fwsc
