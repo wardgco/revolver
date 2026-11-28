@@ -45,3 +45,10 @@ build/evo_host wav out.wav 48 4
 ```
 
 Results: pitch error under 0.6 cent; 3000 random patches under ASan/UBSan with no errors, output always within 16 bits.
+
+## Cloud build
+
+`.github/workflows/build.yml` runs on every push: (1) the core tests with sanitizers, (2) the FM-1 `hwtest` example
+built with JieLi's toolchain, downloaded on the GitHub runner (first run: succeeded, `hwtest.bin` 17,696 bytes,
+`hwtest-exp.bin` 19,416 bytes, kept as the `hwtest` artifact on the run page). That proves the toolchain
+and build scripts work in the cloud. It does **not** prove the images run: nothing has been flashed to a device.

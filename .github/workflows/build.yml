@@ -17,7 +17,7 @@ jobs:
           build/evo_host test
           build/evo_host fuzz 3000
 
-  fm1-hwtest:            # the FM-1 hardware test with JieLi's toolchain: UNTESTED, may fail at the download step
+  fm1-hwtest:            # builds the FM-1 hardware test with the JieLi toolchain (compiles in the cloud; never run on a device)
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
