@@ -34,7 +34,7 @@ jobs:
           "$TC/common/bin/objdump" -t $E | sort > /tmp/syms.txt || true
           echo "SYMS"; grep -E " (F|f|O|.text|\.ram)" /tmp/syms.txt | grep -v "^0*1c" | sed 's/^/SYM /' | head -200
           "$TC/common/bin/objdump" -d $E > /tmp/dis.txt || true
-          echo "DIS"; awk -F: '/^ *[0-9a-f]+:/ {a=strtonum("0x" $1); if ((a>=0x2004980 && a<=0x2004a10) || (a>=0x2003e00 && a<=0x2003e40)) print "DIS " $0}' /tmp/dis.txt
+          echo "DIS"; wc -l /tmp/dis.txt | sed 's/^/DIS /'; grep -n "20049d8\|20049d6\|20049da" /tmp/dis.txt | sed 's/^/DIS /'; grep -n -B30 -A6 "20049d8:" /tmp/dis.txt | cut -c1-110 | sed 's/^/DIS /'; sed -n 1,12p /tmp/dis.txt | sed 's/^/DIS /' 
       - name: Print the package as text (so it can be fetched from the log)
         run: |
           sha256sum build/revolver.fwsc
