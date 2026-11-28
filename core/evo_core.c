@@ -8,6 +8,18 @@ static void evo_move(uint8_t *d, const uint8_t *s, int n)   /* for short, overla
 {
     for (int i = 0; i < n; i++) d[i] = s[i];
 }
+/* 64-bit unsigned division by shift and subtract: the FM-1 toolchain has no __udivdi3 / __divdi3. Constant shifts only. */
+static uint64_t evo_udiv64(uint64_t n, uint64_t d)
+{
+    uint64_t q = 0, r = 0;
+    for (int i = 0; i < 64; i++) {
+        r = (r << 1) | (n >> 63);
+        n <<= 1;
+        q <<= 1;
+        if (r >= d) { r -= d; q |= 1u; }
+    }
+    return q;
+}
 static void evo_zero(void *p, unsigned n)
 {
     uint8_t *b = (uint8_t *)p;
@@ -76,32 +88,31 @@ static uint32_t pitch_inc(int32_t p256)                  /* p256 = MIDI note * 2
 
 /* ------------------------------------------------------------------ oscillators */
 /* polyBLEP residual, Q15, for the sample just after (ph small) or just before (ph near 2^32) an edge */
-static int32_t blep(uint32_t ph, uint32_t inc)
+static int32_t blep(uint32_t ph, uint32_t inc, uint32_t rinv)    /* rinv = 2^47 / inc, per block */
 {
     if (ph < inc) {
-        int32_t t = (int32_t)(((uint64_t)ph << 15) / inc);
+        int32_t t = (int32_t)(((uint64_t)ph * rinv) >> 32);            /* ph / inc, Q15 */
         return (2 * t - (int32_t)(((int64_t)t * t) >> 15)) - 32768;
     }
     if (ph > 0u - inc) {
-        int64_t d = (int64_t)ph - 4294967296LL;            /* negative, magnitude < inc */
-        int32_t t = (int32_t)((d * 32768) / (int64_t)inc);
+        int32_t t = -(int32_t)(((uint64_t)(0u - ph) * rinv) >> 32);    /* negative, magnitude < inc */
         return (int32_t)(((int64_t)t * t) >> 15) + 2 * t + 32768;
     }
     return 0;
 }
 
-static int32_t osc_analog(uint32_t ph, uint32_t inc, int shape)
+static int32_t osc_analog(uint32_t ph, uint32_t inc, uint32_t rinv, int shape)
 {
     if (shape >= 3) {
         uint32_t w = (uint32_t)(shape - 3) * 2u + 1u;       /* pulse width 0..99 -> 1..199 of 200 */
-        uint32_t thr = (uint32_t)(((uint64_t)w << 32) / 200u);
+        uint32_t thr = w * 21474836u;                                /* 2^32 / 200 */
         uint32_t lim = inc * 2;
         if (thr < lim) thr = lim;
         if (thr > 0u - lim) thr = 0u - lim;
         int32_t v = ph < thr ? 32767 : -32768;
-        return v + blep(ph, inc) - blep(ph - thr, inc);
+        return v + blep(ph, inc, rinv) - blep(ph - thr, inc, rinv);
     }
-    int32_t saw = (int32_t)(ph >> 16) - 32768 - blep(ph, inc);
+    int32_t saw = (int32_t)(ph >> 16) - 32768 - blep(ph, inc, rinv);
     if (shape == 0) return saw;
     uint32_t pp = ph >> 16, v = (pp & 0x8000u) ? (0xFFFFu - pp) : pp;
     int32_t tri = (int32_t)v * 2 - 32768;
@@ -151,7 +162,7 @@ static void env_gate(evo_env_t *e, int on) { e->st = on ? ST_ATK : (e->st == ST_
 
 static int32_t env_tick(evo_env_t *e, int a, int d, int s, int r, int lin)
 {
-    int32_t full = 1 << 24, sus = (int32_t)(((int64_t)s << 24) / 100);
+    int32_t full = 1 << 24, sus = (int32_t)(((uint32_t)s << 24) / 100u);
     switch (e->st) {
     case ST_ATK:
         e->lvl += (int32_t)EVO_ENV_LIN[a];
@@ -273,19 +284,20 @@ void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
         int32_t fl = env_tick(&e->ef, p[EVO_FILT_ATK], p[EVO_FILT_DEC], p[EVO_FILT_SUS], p[EVO_FILT_REL], lin);
         int32_t al = env_tick(&e->ea, p[EVO_VCA_ATK], p[EVO_VCA_DEC], p[EVO_VCA_SUS], p[EVO_VCA_REL], lin);
 
-        uint32_t inc[4];
+        uint32_t inc[4], rinv[4];
         int target_note = e->note * 256;
         for (int i = 0; i < 4; i++) {
             int32_t c = glide_step(e, i, &e->cur[i], target_note);
             int32_t pitch = (int32_t)p[fq[i]] * 256 + ((int32_t)p[fi[i]] - 50) * 256 / 100 + (c - 60 * 256) + e->bend;
             inc[i] = pitch_inc(pitch);
+            rinv[i] = (uint32_t)evo_udiv64(1ULL << 47, inc[i] ? inc[i] : 1u);
         }
 
         int velf = e->vel;                                     /* 1..127 */
         int32_t fenv_amt = (int32_t)p[EVO_FILT_ENV_AMT] - 99;
-        fenv_amt = (int32_t)((int64_t)fenv_amt * (100 - p[EVO_FILT_ENV_VEL] + (int64_t)p[EVO_FILT_ENV_VEL] * velf / 127) / 100);
+        fenv_amt = fenv_amt * (100 - (int32_t)p[EVO_FILT_ENV_VEL] + (int32_t)p[EVO_FILT_ENV_VEL] * velf / 127) / 100;
         int32_t cut8 = (int32_t)p[EVO_FILT_FREQ] * 8
-                     + (int32_t)(((int64_t)fl * fenv_amt * 8 * 164 / 99) >> 24)
+                     + ((((int32_t)(((int64_t)fl * fenv_amt) >> 11)) * 1312 / 99) >> 13)      /* fl * amt * 8*164/99 >> 24 */
                      + ((e->note - 60) * (int32_t)p[EVO_FILT_KEY] * 8) / 72;
         int32_t split8 = (int32_t)p[EVO_FILT_SPLIT] * 96 / 100;
         int64_t g[2], g1[2], k20[2];
@@ -293,20 +305,20 @@ void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
             int32_t cc = clampi(cut8 + (c ? split8 : -split8), 0, 164 * 8);
             g[c] = EVO_FG[cc];
         }
-        int64_t k1 = (131072 - ((int64_t)p[EVO_RESONANCE] * (131072 - 1311)) / 100) << 4;   /* Q20 */
+        int64_t k1 = (int64_t)(131072 - ((int32_t)p[EVO_RESONANCE] * (131072 - 1311)) / 100) << 4;   /* Q20 */
         for (int c = 0; c < 2; c++) {
             k20[c] = k1;
-            g1[c] = (1LL << 40) / ((1LL << 20) + ((g[c] * (g[c] + k1)) >> 20));
+            g1[c] = (int64_t)evo_udiv64(1ULL << 40, (uint64_t)((1LL << 20) + ((g[c] * (g[c] + k1)) >> 20)));
         }
         int64_t k2 = 1482910, g2[2];
-        for (int c = 0; c < 2; c++) g2[c] = (1LL << 40) / ((1LL << 20) + ((g[c] * (g[c] + k2)) >> 20));
+        for (int c = 0; c < 2; c++) g2[c] = (int64_t)evo_udiv64(1ULL << 40, (uint64_t)((1LL << 20) + ((g[c] * (g[c] + k2)) >> 20)));
         int poles4 = p[EVO_FILT_POLES];
 
         int32_t vamt = p[EVO_VCA_ENV_AMT];
-        vamt = (int32_t)((int64_t)vamt * (100 - p[EVO_VCA_ENV_VEL] + (int64_t)p[EVO_VCA_ENV_VEL] * velf / 127) / 100);
-        int32_t vca = (int32_t)(((int64_t)al * vamt) / 100 >> 8) + ((int32_t)p[EVO_VCA_LEVEL] << 16) / 100;  /* Q16 */
+        vamt = vamt * (100 - (int32_t)p[EVO_VCA_ENV_VEL] + (int32_t)p[EVO_VCA_ENV_VEL] * velf / 127) / 100;
+        int32_t vca = ((al * vamt) / 100 >> 8) + ((int32_t)p[EVO_VCA_LEVEL] << 16) / 100;  /* Q16 */
         if (vca > 65536) vca = 65536;
-        int32_t gain = (int32_t)(((int64_t)vca * p[EVO_PROG_VOLUME]) / 100);                          /* Q16 */
+        int32_t gain = (vca * (int32_t)p[EVO_PROG_VOLUME]) / 100;                          /* Q16 */
 
         int32_t lev[4] = { p[EVO_OSC1_LEVEL], p[EVO_OSC2_LEVEL], p[EVO_OSC3_LEVEL], p[EVO_OSC4_LEVEL] };
         int sh1 = p[EVO_OSC1_SHAPE], sh2 = p[EVO_OSC2_SHAPE];
@@ -325,14 +337,14 @@ void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
             e->ph[0] += inc[0]; e->ph[1] += inc[1]; e->ph[2] += inc[2]; e->ph[3] += inc[3];
             if (sync && e->ph[1] < old2) e->ph[0] = 0;
 
-            int32_t o1 = osc_analog(e->ph[0], inc[0], sh1);
-            int32_t o2 = osc_analog(e->ph[1], inc[1], sh2);
+            int32_t o1 = osc_analog(e->ph[0], inc[0], rinv[0], sh1);
+            int32_t o2 = osc_analog(e->ph[1], inc[1], rinv[1], sh2);
             uint32_t p3 = e->ph[2] + (uint32_t)((int64_t)e->last4 * fm43 * 1024);
             uint32_t p4 = e->ph[3] + (uint32_t)((int64_t)e->last3 * fm34 * 1024);
             int32_t o3 = osc_digital(p3, w3 & 127);
             int32_t o4 = osc_digital(p4, w4 & 127);
-            int32_t r3 = o3 + (int32_t)(((int64_t)(((int64_t)o3 * e->last4 >> 15) - o3) * rm43) / 100);
-            int32_t r4 = o4 + (int32_t)(((int64_t)(((int64_t)o4 * e->last3 >> 15) - o4) * rm34) / 100);
+            int32_t r3 = o3 + ((((int32_t)((int64_t)o3 * e->last4 >> 15)) - o3) * rm43) / 100;
+            int32_t r4 = o4 + ((((int32_t)((int64_t)o4 * e->last3 >> 15)) - o4) * rm34) / 100;
             e->last3 = r3; e->last4 = r4;
 
             e->rng ^= e->rng << 13; e->rng ^= e->rng >> 17; e->rng ^= e->rng << 5;
