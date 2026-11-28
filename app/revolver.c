@@ -378,10 +378,10 @@ static void app_main(void)
     fm1_input_init();
     usb_start();
     fm1_timer5_start(isr_timer5, 4);
-    fm1_guard_lock_top();
     for (i = 0; i < 2u * HALF_WORDS; i++)
         abuf[i] = 0;
-    fm1_audio_init(abuf, HALF_WORDS, isr_alnk0, 3);
+    fm1_audio_init(abuf, HALF_WORDS, isr_alnk0, 3);   /* attaches a vector: must come before the lock */
+    fm1_guard_lock_top();
     fm1_irq_enable_all();
     fm1_lcd_backlight(1);
     for (;;) {
