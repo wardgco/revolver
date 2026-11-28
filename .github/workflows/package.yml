@@ -1,0 +1,27 @@
+name: package
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/package.yml']
+
+jobs:
+  felucca-fwsc:          # full Felucca package (.fwsc): for loading in the FM-1 emulator
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - run: pip install Pillow
+      - run: tools/get_toolchain.sh "$HOME/.jieli"
+      - name: Get the JieLi AC79 SDK
+        run: |
+          git clone --depth 1 --branch AC79NN_SDK_V1.2.1_2023-12-13 \
+            https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK.git "$HOME/fw-AC79_AIoT_SDK"
+      - name: Build
+        run: ./build.sh
+      - run: ls -la build/*.fwsc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: felucca-fwsc
+          path: build/*.fwsc
