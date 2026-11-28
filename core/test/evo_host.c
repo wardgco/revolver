@@ -228,13 +228,98 @@ static void presets(const char *dir)
     }
 }
 
+static int distinct(const int32_t *x, int n)
+{
+    static unsigned char seen[65536];
+    int c = 0;
+    memset(seen, 0, sizeof seen);
+    for (int i = 0; i < n; i++) { unsigned k = (unsigned)(x[i] + 32768) & 65535u; if (!seen[k]) { seen[k] = 1; c++; } }
+    return c;
+}
+
+static void test_fx(void)
+{
+    /* delay: a short burst, an echo 20*55 = 1100 samples later, none without the delay */
+    for (int on = 0; on < 2; on++) {
+        static evo_t e; evo_init(&e);
+        evo_set(&e, EVO_FILT_FREQ, 164); evo_set(&e, EVO_VCA_REL, 0); evo_set(&e, EVO_VCA_DEC, 0); evo_set(&e, EVO_VCA_SUS, 0);
+        if (on) { evo_set(&e, EVO_DLY1_TIME, 20); evo_set(&e, EVO_DLY1_LEVEL, 100); }
+        evo_note_on(&e, 48, 100);
+        render(&e, L, R, 256);
+        evo_note_off(&e, 48);
+        render(&e, L + 256, R + 256, 4096 - 256);
+        double before = rms_win(L + 700, 300), echo = rms_win(L + 1100, 200);
+        printf("delay on=%d: before %.0f, echo window %.0f\n", on, before, echo);
+        if (on) CHECK(echo > 20 * (before + 1), "no echo (%.0f vs %.0f)", echo, before);
+        else CHECK(echo < 5, "echo without the delay (%.0f)", echo);
+    }
+    /* feedback tuned to C2 (65.4 Hz): after the oscillator is muted the loop keeps ringing, period about 674 samples */
+    {
+        static evo_t e; evo_init(&e);
+        evo_set(&e, EVO_FILT_FREQ, 164);
+        evo_set(&e, EVO_FB_FREQ, 24); evo_set(&e, EVO_FB_AMT, 90);
+        evo_note_on(&e, 48, 100);
+        render(&e, L, R, 512);
+        evo_set(&e, EVO_OSC1_LEVEL, 0);
+        render(&e, L + 512, R + 512, 16384 - 512);
+        double ring = rms_win(L + 8000, 4000);
+        int best = 0; double bc = -1e30;
+        for (int lag = 300; lag < 1500; lag++) {
+            double c = 0;
+            for (int i = 6000; i < 10000; i++) c += (double)L[i] * L[i + lag];
+            if (c > bc) { bc = c; best = lag; }
+        }
+        printf("feedback: ring rms %.0f, autocorrelation peak at lag %d (want 674)\n", ring, best);
+        CHECK(ring > 100, "feedback does not ring (%.0f)", ring);
+        CHECK(abs(best - 674) < 4 || abs(best - 1348) < 6, "feedback tuning: lag %d", best);
+    }
+    /* high-pass: 100 Hz sine through HPF 70 (about 1.1 kHz) must lose most of its level */
+    {
+        double r[2];
+        for (int h = 0; h < 2; h++) {
+            static evo_t e; evo_init(&e);
+            evo_set(&e, EVO_OSC1_LEVEL, 0); evo_set(&e, EVO_OSC3_LEVEL, 80); evo_set(&e, EVO_OSC3_WAVE, 0);
+            evo_set(&e, EVO_FILT_FREQ, 164);
+            if (h) evo_set(&e, EVO_HPF, 70);
+            evo_note_on(&e, 43, 100);
+            render(&e, L, R, 8192);
+            r[h] = rms_win(L + 4096, 4096);
+        }
+        printf("hpf: rms %.0f -> %.0f\n", r[0], r[1]);
+        CHECK(r[1] < 0.2 * r[0], "HPF barely attenuates a 100 Hz tone (%.0f -> %.0f)", r[0], r[1]);
+    }
+    /* distortion squares a sine up (crest factor falls), hack leaves few distinct values */
+    {
+        double crest[2];
+        for (int d = 0; d < 2; d++) {
+            static evo_t e; evo_init(&e);
+            evo_set(&e, EVO_OSC1_LEVEL, 0); evo_set(&e, EVO_OSC3_LEVEL, 40); evo_set(&e, EVO_OSC3_WAVE, 0);
+            evo_set(&e, EVO_FILT_FREQ, 164);
+            if (d) evo_set(&e, EVO_DISTORTION, 90);
+            evo_note_on(&e, 52, 100);
+            render(&e, L, R, 8192);
+            int pk = 0; for (int i = 4096; i < 8192; i++) if (abs(L[i]) > pk) pk = abs(L[i]);
+            crest[d] = pk / rms_win(L + 4096, 4096);
+        }
+        printf("distortion: crest factor %.2f -> %.2f\n", crest[0], crest[1]);
+        CHECK(crest[1] < crest[0] * 0.85, "distortion does not flatten the peaks (%.2f -> %.2f)", crest[0], crest[1]);
+        static evo_t e; evo_init(&e);
+        evo_set(&e, EVO_OUTPUT_HACK, 12);
+        evo_note_on(&e, 52, 100);
+        render(&e, L, R, 8192);
+        int dc = distinct(L + 2048, 4096);
+        printf("hack 12: %d distinct output values\n", dc);
+        CHECK(dc < 40, "output hack leaves %d values", dc);
+    }
+}
+
 static unsigned rnd(unsigned *s) { *s ^= *s << 13; *s ^= *s >> 17; *s ^= *s << 5; return *s; }
 
 static void fuzz(int cases)
 {
     unsigned seed = 2463534242u; int32_t mx = 0;
     for (int c = 0; c < cases; c++) {
-        evo_t e; evo_init(&e);
+        static evo_t e; evo_init(&e);
         for (int i = 0; i < 128; i++) {
             unsigned m = rnd(&seed) % 4;                     /* a quarter of values extreme */
             int lo = 0, hi = 255; (void)lo; (void)hi;
@@ -276,7 +361,7 @@ static void bench(void)
 int main(int argc, char **argv)
 {
     const char *cmd = argc > 1 ? argv[1] : "test";
-    if (!strcmp(cmd, "test")) { test_pitch(); test_digital_pitch(); test_release(); test_modes(); test_mod(); test_seq(); fuzz(300); }
+    if (!strcmp(cmd, "test")) { test_pitch(); test_digital_pitch(); test_release(); test_modes(); test_mod(); test_seq(); test_fx(); fuzz(300); }
     else if (!strcmp(cmd, "presets")) presets(argc > 2 ? argv[2] : NULL);
     else if (!strcmp(cmd, "fuzz")) fuzz(argc > 2 ? atoi(argv[2]) : 3000);
     else if (!strcmp(cmd, "bench")) bench();

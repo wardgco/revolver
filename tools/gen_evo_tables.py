@@ -83,6 +83,9 @@ for i in range(151):
 # blocks an envelope-3 delay of the given time index lasts (time index 0..110 as the envelopes)
 env_blk = [max(1, round(max(1.0, (2 ** (i / 8.0)) / BLK_MS))) for i in range(111)]
 
+# ---------------------------------------------------------------- feedback delay length for FB Freq 0..48 (C0 .. C4), Q8 samples
+fblen = [round(FS / (16.351597831287414 * 2 ** (i / 12.0)) * 256) for i in range(49)]
+
 # ---------------------------------------------------------------- tanh, Q15, x = i/64, i in 0..256
 tanh = [round(32767 * math.tanh(i / 64.0)) for i in range(257)]
 
@@ -195,6 +198,7 @@ body += table("uint16_t", "EVO_ENV_EXP", env_exp, 8, "envelope time 0..110: expo
 body += table("uint16_t", "EVO_GLIDE", glide, 10, "glide 0..100: step per block in 1/256 semitone (0 = none)")
 body += table("uint32_t", "EVO_LFO_INC", lfo, 8, "LFO 0..150: phase step per control block (2^32 = one cycle)")
 body += table("uint16_t", "EVO_ENV_BLK", env_blk, 10, "envelope time 0..110 as a number of control blocks")
+body += table("uint32_t", "EVO_FBLEN", fblen, 8, "feedback delay length in 1/256 sample for FB Freq 0..48 (C0 = 16.35 Hz up to C4)")
 body += table("int16_t", "EVO_TANH", tanh, 10, "tanh(i / 64), Q15, i = 0..256")
 body += "/* the 128-wave bank, 128 samples each; 0..94 generated here, 95 blank, 96..127 user slots (copies of 0..31) */\n"
 body += "static const int16_t EVO_WAVES[128][128] = {\n"

@@ -145,6 +145,19 @@ static int32_t svf(evo_svf_t *s, int32_t x, int64_t g, int64_t k20, int64_t g1)
     return (int32_t)clamp64(lp, 1 << 22);
 }
 
+static int32_t svf_hp(evo_svf_t *s, int32_t x, int64_t g, int64_t k20, int64_t g1)
+{
+    int64_t t = (int64_t)x - (((g + k20) * s->s1) >> 20) - s->s2;
+    int64_t hp = (t * g1) >> 20;
+    int64_t gh = (g * hp) >> 20;
+    int64_t bp = gh + s->s1;
+    s->s1 = clamp64(gh + bp, 1 << 22);
+    int64_t gb = (g * bp) >> 20;
+    int64_t lp = gb + s->s2;
+    s->s2 = clamp64(gb + lp, 1 << 22);
+    return (int32_t)clamp64(hp, 1 << 22);
+}
+
 static int32_t softclip(int32_t x)
 {
     uint32_t a = x < 0 ? (uint32_t)(-(int64_t)x) : (uint32_t)x;
@@ -455,6 +468,10 @@ void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
         for (int i = 0; i < 4; i++) { a.pm[i] = 0; a.lfm[i] = 0; a.lam[i] = 0; }
         a.cutx = a.cutl = a.cutr = a.resl = a.resr = 0;
         e->rng ^= e->rng << 13; e->rng ^= e->rng >> 17; e->rng ^= e->rng << 5;
+        for (int i = 0; i < 4; i++) {                    /* slop: a slow random walk, up to about 3 cents per step of the setting */
+            int32_t tgt = ((int32_t)((e->rng >> (4 + 5 * i)) & 2047u) - 1024) * (int32_t)p0[EVO_SLOP] * 8 / 1024;
+            e->slop[i] += (tgt - e->slop[i]) >> 5;
+        }
 
         for (int i = 0; i < 4; i++) {
             int32_t f = clampi((int32_t)p0[lf[i]] + e->lfo_fm[i], 0, 160);
@@ -533,7 +550,7 @@ void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
         int target_note = e->note * 256;
         for (int i = 0; i < 4; i++) {
             int32_t c = glide_step(e, i, &e->cur[i], target_note);
-            int32_t pitch = (int32_t)p[fq[i]] * 256 + ((int32_t)p[fi[i]] - 50) * 256 / 100 + (c - 60 * 256) + e->bend + a.pm[i];
+            int32_t pitch = (int32_t)p[fq[i]] * 256 + ((int32_t)p[fi[i]] - 50) * 256 / 100 + (c - 60 * 256) + e->bend + a.pm[i] + e->slop[i];
             inc[i] = pitch_inc(pitch);
             rinv[i] = (uint32_t)evo_udiv64(1ULL << 47, inc[i] ? inc[i] : 1u);
         }
@@ -577,6 +594,33 @@ void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
         int32_t cross = pan <= 3 ? (pan * 100) / 3 : ((6 - pan) * 100) / 3;
         int swap = pan > 3;
 
+        /* ---- control rate: effects ---- */
+        int hpv = p[EVO_HPF], hp_in = hpv > 100, hp_out = hpv >= 1 && hpv <= 99;
+        int64_t hg = 0, hg1 = 0;
+        if (hp_in || hp_out) {
+            hg = EVO_FG[(47 + (hp_in ? hpv - 100 : hpv)) * 8];
+            hg1 = (int64_t)evo_udiv64(1ULL << 40, (uint64_t)((1LL << 20) + ((hg * (hg + k2)) >> 20)));
+        }
+        int dv = p[EVO_DISTORTION], dist_in = dv > 100, dist_out = dv >= 1 && dv <= 99;
+        int32_t dgain = 256 + ((dv > 100 ? dv - 100 : dv) * 3840) / 99;
+        int hack = p[EVO_OUTPUT_HACK], hack_hold_n = 1 + hack / 2;
+        int32_t fbg = (int32_t)p[EVO_FB_AMT] * 311;
+        uint32_t fblen = EVO_FBLEN[p[EVO_FB_FREQ] > 48 ? 48 : p[EVO_FB_FREQ]];
+        int grunge = p[EVO_GRUNGE];
+        int32_t dt[3], dl[3];
+        {
+            static const uint8_t tp[3] = { EVO_DLY1_TIME, EVO_DLY2_TIME, EVO_DLY3_TIME };
+            static const uint8_t lp[3] = { EVO_DLY1_LEVEL, EVO_DLY2_LEVEL, EVO_DLY3_LEVEL };
+            for (int i = 0; i < 3; i++) {
+                int32_t v = p[tp[i]], t;
+                if (v <= 150) t = v * 55;
+                else t = (int32_t)evo_udiv64((uint64_t)(v - 150) * 330750u, p[EVO_TEMPO]);   /* 1/8 beat steps */
+                dt[i] = t > 8191 ? 8191 : t;
+                dl[i] = (v && p[lp[i]]) ? p[lp[i]] : 0;
+            }
+        }
+        int32_t dfi = p[EVO_DLY_FB_IN], dff = p[EVO_DLY_FB_FILT];
+
         /* ---- audio rate ---- */
         for (uint32_t s = 0; s < EVO_BLK; s++) {
             uint32_t old2 = e->ph[1];
@@ -599,6 +643,22 @@ void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
             int32_t xl = (o1 * lev[0] + r3 * lev[2]) / 100 + nz / 2;
             int32_t xr = (o2 * lev[1] + r4 * lev[3]) / 100 + nz / 2;
 
+            if (fbg) {                                                   /* tuned feedback, back into the filter input */
+                uint32_t pos = ((uint32_t)e->fbw << 8) - fblen, ix = (pos >> 8) & 4095u, fr = pos & 255u;
+                int32_t a0 = e->fbl[0][ix], b0 = e->fbl[0][(ix + 1u) & 4095u];
+                int32_t a1 = e->fbl[1][ix], b1 = e->fbl[1][(ix + 1u) & 4095u];
+                int32_t fl_ = (a0 + (((b0 - a0) * (int32_t)fr) >> 8)), fr_ = (a1 + (((b1 - a1) * (int32_t)fr) >> 8));
+                fl_ = (int32_t)(((int64_t)fl_ * fbg) >> 15);
+                fr_ = (int32_t)(((int64_t)fr_ * fbg) >> 15);
+                if (grunge) { fl_ = softclip(fl_ * 4) + nz / 16; fr_ = softclip(fr_ * 4) + nz / 16; }
+                xl += fl_; xr += fr_;
+            }
+            xl += (e->dtap[0] * dff) / 100;
+            xr += (e->dtap[1] * dff) / 100;
+            if (hp_in) { xl = svf_hp(&e->hp[0][1], svf_hp(&e->hp[0][0], xl, hg, k2, hg1), hg, k2, hg1);
+                         xr = svf_hp(&e->hp[1][1], svf_hp(&e->hp[1][0], xr, hg, k2, hg1), hg, k2, hg1); }
+            if (dist_in) { xl = softclip((int32_t)(((int64_t)xl * dgain) >> 8)); xr = softclip((int32_t)(((int64_t)xr * dgain) >> 8)); }
+
             int32_t yl = svf(&e->f[0][0], xl, g[0], k20[0], g1[0]);
             int32_t yr = svf(&e->f[1][0], xr, g[1], k20[1], g1[1]);
             if (poles4) {
@@ -607,9 +667,38 @@ void evo_render(evo_t *e, int32_t *out_l, int32_t *out_r, uint32_t n)
             }
             yl = (int32_t)(((int64_t)yl * gain) >> 16);
             yr = (int32_t)(((int64_t)yr * gain) >> 16);
+            if (hp_out) { yl = svf_hp(&e->hp[0][1], svf_hp(&e->hp[0][0], yl, hg, k2, hg1), hg, k2, hg1);
+                          yr = svf_hp(&e->hp[1][1], svf_hp(&e->hp[1][0], yr, hg, k2, hg1), hg, k2, hg1); }
+            if (dist_out) { yl = softclip((int32_t)(((int64_t)yl * dgain) >> 8)); yr = softclip((int32_t)(((int64_t)yr * dgain) >> 8)); }
+            if (hack) {                                                  /* output hack: fewer bits, held samples */
+                if (e->hack_cnt == 0) {
+                    int32_t m = ~((1 << hack) - 1);
+                    e->hack_hold[0] = clampi(yl, -32768, 32767) & m;
+                    e->hack_hold[1] = clampi(yr, -32768, 32767) & m;
+                }
+                if (++e->hack_cnt >= hack_hold_n) e->hack_cnt = 0;
+                yl = e->hack_hold[0]; yr = e->hack_hold[1];
+            }
+            e->fbl[0][e->fbw] = (int16_t)clampi(yl, -32768, 32767);       /* feedback line: the output before the pan */
+            e->fbl[1][e->fbw] = (int16_t)clampi(yr, -32768, 32767);
+            e->fbw = (uint16_t)((e->fbw + 1u) & 4095u);
+
+            int32_t tl = 0, tr = 0;                                      /* three delay taps */
+            for (int k = 0; k < 3; k++)
+                if (dl[k]) {
+                    uint32_t ix = (uint32_t)(e->dw - dt[k]) & 8191u;
+                    tl += (e->dly[0][ix] * dl[k]) / 100;
+                    tr += (e->dly[1][ix] * dl[k]) / 100;
+                }
+            e->dly[0][e->dw] = (int16_t)clampi(softclip(yl + (tl * dfi) / 100), -32768, 32767);
+            e->dly[1][e->dw] = (int16_t)clampi(softclip(yr + (tr * dfi) / 100), -32768, 32767);
+            e->dw = (uint16_t)((e->dw + 1u) & 8191u);
+            e->dtap[0] = tl; e->dtap[1] = tr;
+
             int32_t ml, mr;
             if (!swap) { ml = yl + yr * cross / 100; mr = yr + yl * cross / 100; }
             else       { ml = yr + yl * cross / 100; mr = yl + yr * cross / 100; }
+            ml += tl; mr += tr;
             out_l[base + s] = softclip(ml);
             out_r[base + s] = softclip(mr);
         }

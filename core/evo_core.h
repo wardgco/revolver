@@ -49,6 +49,15 @@ typedef struct {
     uint8_t  lfo_sync_key[4];
     uint8_t  ctl[4];             /* mod wheel, pressure, breath, foot: 0..127 */
     int32_t  bendraw;            /* pitch bend as a source, Q15 */
+    /* effects */
+    evo_svf_t hp[2][2];
+    int16_t  fbl[2][4096];       /* feedback delay lines, left and right */
+    int16_t  dly[2][8192];       /* the three delay taps share this line */
+    uint16_t fbw, dw;
+    int32_t  dtap[2];            /* delay output of the previous sample, for the feedback to the filter */
+    int32_t  slop[4];            /* oscillator drift, 1/256 semitone */
+    int32_t  hack_hold[2];
+    uint8_t  hack_cnt;
     /* sequencer */
     uint32_t seq_ph;             /* step clock phase: wraps once per step */
     uint8_t  seq_run, seq_first, seq_on_gate, seq_pos[4];
